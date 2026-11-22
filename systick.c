@@ -553,6 +553,7 @@ void update_lead_angle(void)
     } else if (Id_effective != 0) {
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
+        if (step_q15 > (1 << 15)) step_q15 = (1 << 15); // ratio |Id/Iq| capped at 1.0 (avoid int32 overflow; step is clamped to max anyway)
         int32_t step = (step_q15 * LEAD_STEP_MAX_Q8_8) >> 15;
         step = clamp32(step, LEAD_STEP_MIN_Q8_8, LEAD_STEP_MAX_Q8_8); // limit step per iteration between 0,02° and 0,35°
         if (Id_effective > 0)
@@ -565,8 +566,8 @@ void update_lead_angle(void)
     
     ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8;
     
-    // Calcul total
-    ui16_lead_total_q8_8 = (uint16_t)ui16_lead_base_total_q8_8 + (uint16_t)lead_corr_q8_8;
+    // Calcul total en signé (la correction peut être négative) ; clamp final après ajout du FW
+    int32_t i32_lead_total_q8_8 = (int32_t)ui16_lead_base_total_q8_8 + lead_corr_q8_8;
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
     // Controlled by display FW toggle (ui8_field_weakening_enabled includes speed check)
@@ -582,10 +583,9 @@ void update_lead_angle(void)
         fw_lead_offset_q8_8 = 0;
     }
 
-    // Add FW offset to total, with absolute cap
-    ui16_lead_total_q8_8 += (uint16_t)fw_lead_offset_q8_8;
-    if (ui16_lead_total_q8_8 > LEAD_TOTAL_MAX_Q8_8)
-        ui16_lead_total_q8_8 = LEAD_TOTAL_MAX_Q8_8;
+    // Add FW offset to total, with absolute cap (and never below 0)
+    i32_lead_total_q8_8 += fw_lead_offset_q8_8;
+    ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
 }
 
@@ -634,7 +634,8 @@ void systick_security_checks(void){
     } else t_motor_rms_persist = 0;
 
     // Idc slow
-    if( ((uint16_t) ui8_adc_battery_current_filtered) > IDC_SLOW_WARN) {
+    // ui8_adc_battery_current_filtered is in TSDZ2 units (0..255) while IDC_SLOW_WARN is in 15 bits (<<5)
+    if( (((uint16_t) ui8_adc_battery_current_filtered) << 5) > IDC_SLOW_WARN) {
         t_idc_slow_persist++;
         if(t_idc_slow_persist > 100){
             t_idc_slow_persist--;

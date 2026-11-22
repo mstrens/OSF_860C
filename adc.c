@@ -331,14 +331,14 @@ void pmsm_adc_module_init(void)
     XMC_VADC_GROUP_QueueInit(VADC_G1, &VADC_grp_queue_config);
     XMC_VADC_GROUP_QueueFlushEntries(VADC_G1);
     XMC_VADC_GROUP_QueueSetGatingMode(VADC_G1, XMC_VADC_GATEMODE_IGNORE);
-    XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_alias_ch0);
-    XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_alias_ch1);
+    XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_alias_ch0);  // I1
+    XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_alias_ch1);  // I3
     XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_pot);
     XMC_VADC_GROUP_QueueInsertChannel(VADC_G1, VADC_grp1_queue_entry_volt_DC);
 
     // --- 7. Initialisation des channels Master G1 ---
-    XMC_VADC_GROUP_ChannelInit(VADC_G1, VADC_I1_CHANNEL, &VADC_grp1_ch0_init);
-    XMC_VADC_GROUP_ChannelInit(VADC_G1, VADC_I3_CHANNEL, &VADC_grp1_ch1_init);
+    XMC_VADC_GROUP_ChannelInit(VADC_G1, VADC_I1_CHANNEL, &VADC_grp1_ch0_init);    // I2
+    XMC_VADC_GROUP_ChannelInit(VADC_G1, VADC_I3_CHANNEL, &VADC_grp1_ch1_init);    // I total
     XMC_VADC_GROUP_ChannelInit(VADC_G1 , 7, &VADC_grp1_channel_pot_init);  // Throttle use ch 7
     XMC_VADC_GROUP_ChannelInit(VADC_G1 , 6, &VADC_grp1_channel_vdc_init);  // Voltahe use ch 6
 
