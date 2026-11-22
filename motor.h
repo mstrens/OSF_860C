@@ -96,10 +96,7 @@ extern volatile int32_t i32_iq_sum ;
 extern volatile uint8_t ui8_id_iq_counter ;
 
 // for security checks ; shared with systicks
-extern volatile uint32_t ui32_Iu_rms_2_filt;
-extern volatile uint32_t ui32_Iv_rms_2_filt;
-extern volatile uint32_t ui32_Iw_rms_2_filt;
-extern volatile uint32_t ui32_Imotor_rms_2_filt;
+extern volatile uint32_t ui32_Imag2_filt; // IIR of |I|² (alpha² + beta²), ADC 12 bits counts²
 // Flags fault shared with ebike_app.c
 extern volatile bool fault_phase_current_peak;
 extern volatile bool fault_idc_fast;

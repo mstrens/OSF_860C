@@ -257,7 +257,16 @@ uint8_t hall_reference_angle = 0 ; // !! Is not in Q8_8 but only in uint8 ;This 
 //uint8_t ui8_hall_counter_offset = 60;  !! currently not used in PLL interpol !!!!!!!!!!!!!
 
 // to calculate Id and optimise lead angle
-uint16_t ui16_angle_for_id_prev_q8_8; // position; saved at begin of ISR 0 to match with current iu,Iv,iw measured at begin of ISR 1
+uint16_t ui16_angle_for_id_prev_q8_8; // rotor angle (no lead) estimated at the ADC sampling instant (PWM mid point); set in ISR0, used by Park in ISR1
+
+// ---- Phases used for the Clarke transform: only 2 of the 3 ADC phase currents are used ----
+// The ADC samples at the peak of the center aligned counter (PWM mid point). For a phase with compare value CR, the usable window
+// around the peak is about (PWM_COUNTER_MAX - CR) - dead time: the phase with the HIGHEST CR has the shortest window (none at high duty).
+// ISR0 flags this phase for the next cycle and ISR1 computes alpha/beta from the 2 other ones (Iu + Iv + Iw = 0).
+// If a scope shows that the best window is on the phase with the LOWEST CR, set ADC_EXCLUDE_HIGHEST_CR to 0.
+#define ADC_EXCLUDE_HIGHEST_CR  (1)
+volatile uint8_t ui8_adc_phase_excluded = 0; // phase NOT used by ISR1 for the current sample: 1 = U, 2 = V, 3 (or 0) = W
+uint16_t pll_get_half_step_q8_8(void); // half of the PLL angle step per PWM cycle (Q8.8), used to estimate the rotor angle at the ADC sampling instant
 volatile uint16_t ADC_Bias_Iu = 1 << 11; // ADC is 12 bits, 0 = mid point 
 volatile uint16_t ADC_Bias_Iv = 1 << 11; // ADC is 12 bits, 0 = mid point 
 volatile uint16_t ADC_Bias_Iw = 1 << 11; // ADC is 12 bits, 0 = mid point 
@@ -277,18 +286,14 @@ int16_t I_t;
 
 // for current calculation
 uint32_t ui32_adc_battery_current_15b = 0; // value from adc
-volatile uint8_t ui8_adc_battery_current_filtered = 0; // current in adc10 bits units (= moving average on 64 PWM cycles)
+volatile uint8_t ui8_adc_battery_current_filtered = 0; // current in adc10 bits units (= IIR on about 32 PWM cycles)
 
-//uint32_t ui32_adc_battery_current_15b_moving_average = 0;
-int battery_current_moving_avg_index = 0;
-int battery_current_moving_avg_sum = 0;
-int battery_current_moving_avg_buffer[64] = {0};
+// IIR on the battery current (alpha = 1/32); 5 extra bits to avoid truncation errors
+static int32_t i32_adc_battery_current_iir_q5 = 0;
 
 // for security checks ; shared with systick.c
-volatile uint32_t ui32_Iu_rms_2_filt = 0;
-volatile uint32_t ui32_Iv_rms_2_filt = 0;
-volatile uint32_t ui32_Iw_rms_2_filt = 0;
-volatile uint32_t ui32_Imotor_rms_2_filt = 0;
+// IIR of |I|² = alpha² + beta² (Clarke), in ADC 12 bits counts²; |I| = peak amplitude of the phase currents
+volatile uint32_t ui32_Imag2_filt = 0;
 
 // For security checks : Flags fault shared with ebike.c
 volatile bool fault_phase_current_peak = false;
@@ -425,14 +430,6 @@ uint8_t ticks_intervals_status; // 0 =  new data can be written; 1 data being wr
 
 
 
-static __attribute__((always_inline)) uint32_t update_moving_average(uint32_t new_value){
-    battery_current_moving_avg_sum -= battery_current_moving_avg_buffer[battery_current_moving_avg_index];
-    battery_current_moving_avg_buffer[battery_current_moving_avg_index] = new_value;
-    battery_current_moving_avg_sum += new_value;
-    battery_current_moving_avg_index = (battery_current_moving_avg_index + 1) & 0x3F; 
-    // Retourne la moyenne actuelle
-    return (battery_current_moving_avg_sum + 32) >> 6; // divide by 64; add 32 for better rounding
-}
 /*
 inline __attribute__((always_inline)) uint32_t filtering_function(uint32_t ui32_temp_15b , uint32_t ui32_filtered_15b , uint32_t alpha){
     uint32_t ui32_temp_new = ui32_temp_15b * (16U - alpha);
@@ -665,6 +662,7 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 
     static uint16_t ui16_prev_hall_ticks = 0;
     static uint8_t ui8_prev_hall_pattern = 0;
+    static uint8_t ui8_adc_phase_excluded_next = 0; // computed in this ISR0 from the new PWM compare values; becomes active one PWM cycle later
     
     // to set flux position
     uint16_t ui16_angle_no_ref_no_lead_q8_8;
@@ -678,6 +676,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     bool hall_event_pending_local = hall_event_pending;
     hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits)
         
+    // The currents sampled in this PWM cycle (ADC at mid point) were produced by the compare values loaded at the last valley,
+    // i.e. computed in the previous ISR0. So the phase to exclude in ISR1 is the one flagged by the previous ISR0.
+    ui8_adc_phase_excluded = ui8_adc_phase_excluded_next;
+
     // get now timestamp
     uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
     
@@ -757,6 +759,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // ---- publication angle FOC/SVM ----
     ui16_angle_no_ref_no_lead_q8_8 = pll_get_angle_q8_8();
     ui16_angle_no_lead_q8_8 = ui16_angle_no_ref_no_lead_q8_8 + ((uint16_t)hall_reference_angle<<8);
+    // Angle for Park (Id/Iq) in ISR1: rotor angle (without lead) at the ADC sampling instant.
+    // ISR0 runs at the valley and the ADC samples at the peak = half a PWM period later (the PLL angle is computed a few us after the valley),
+    // so add about half a PWM step. Check with a test at 2 speeds: the best cordic_offset should not depend on speed.
+    ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8 + pll_get_half_step_q8_8();
     // add lead angle
 //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
     // here ui16_g_foc_angle_q8_8 is just based on hall velocity and a multiplicator (see systick).
@@ -799,15 +805,30 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     uint16_t temp_duty_cycle = (ui16_g_duty_cycle + 0x80) >> 8; // rounding
     uint8_t ui8_lut_index_A = (ui8_lut_index + 171) & 0xFF; // -120° = 256*2/3 ≈ 171
     int16_t svm_A = i16_LUT_SINUS[ui8_lut_index_A];
-    PHASE_U_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256;
+    uint32_t ui32_cr_U = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256;
+    PHASE_U_TIMER_HW->CR1S = ui32_cr_U;
     
     uint8_t ui8_lut_index_B = ui8_lut_index ;
     int16_t svm_B = i16_LUT_SINUS[ui8_lut_index_B];    
-    PHASE_V_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_B * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256
+    uint32_t ui32_cr_V = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_B * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256
+    PHASE_V_TIMER_HW->CR1S = ui32_cr_V;
     
     uint8_t ui8_lut_index_C = (ui8_lut_index + 85) & 0xFF; // + 120°
     int16_t svm_C = i16_LUT_SINUS[ui8_lut_index_C];
-    PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
+    uint32_t ui32_cr_W = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
+    PHASE_W_TIMER_HW->CR1S = ui32_cr_W;
+
+    // Flag the phase to exclude from the Clarke transform in ISR1 (see ADC_EXCLUDE_HIGHEST_CR)
+    uint8_t ui8_excluded = 1;
+    uint32_t ui32_cr_sel = ui32_cr_U;
+    #if (ADC_EXCLUDE_HIGHEST_CR == 1)
+    if (ui32_cr_V > ui32_cr_sel) { ui32_cr_sel = ui32_cr_V; ui8_excluded = 2; }
+    if (ui32_cr_W > ui32_cr_sel) { ui8_excluded = 3; }
+    #else
+    if (ui32_cr_V < ui32_cr_sel) { ui32_cr_sel = ui32_cr_V; ui8_excluded = 2; }
+    if (ui32_cr_W < ui32_cr_sel) { ui8_excluded = 3; }
+    #endif
+    ui8_adc_phase_excluded_next = ui8_excluded;
 
     // updload of the shadow registers of PWM timers is done in ISR1 after the mid point
     
@@ -839,285 +860,108 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 // ************* irq handler ******************************
 #define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
 
-__RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)    
-// this function takes between 12 and 16 usec; so it ends before end of pwm cycle  (5+16 < 26)   
+__RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)
+// the time spent here is measured with DEBUG_IRQ1_TIME (irq1_min/irq1_max); it must end before the next ISR0 (end of PWM cycle)
     #if (DEBUG_IRQ1_TIME == (1))
-    // to debug max time in this iSR
-    uint16_t start_ticks  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
+    uint16_t start_ticks  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // to debug max time in this ISR
     #endif
 
-//    debug_isr1_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW); // to know when ISR start running (at about timer 1200 when compare is set on 1300)
-//    debug_isr1_timer_start++;
-
-// collect wheel and cadence ticks to further process in 1 msec irq +++++++++++
-    // this could be in isr0 or ISR1 (probably best in ISR0)
+    // collect wheel and cadence ticks to further process in 1 msec irq
     collect_wheel_cadence_data();
 
-// for debugging ; check when ADC conversion is done
-//    ui32_adc_conversion_gr1 = ((VADC_G1->VFR) & 0xFF) ;
-//    ui32_adc_conversion_gr0 = ((VADC_G0->VFR) & 0xFF) ;
-
-// Enable shadow transfer for slice 0,1,2 for CCU80 Kernel
+    // Enable shadow transfer for slice 0,1,2 for CCU80 Kernel
     ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 |
-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );   
-// get phases currents (when ADC conversion is done)
-        // it measures actual currents but angle must be one one that was apply for PWM and so it is the angle from isr 0 before update.
-    // read the 3 ADC and substact the ADC bias and avg
-    // calculate i_alpha and i_beta (clark transform)
-    // fill cordic to get IQ ID (park transform)
+                       (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
+                       (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );
 
-    // Read current ADC (ADC synchronous conversion) 
+    // ---- 1) phase currents (ADC 12 bits; synchronous conversions done at the PWM mid point) ----
     uint16_t I1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG]&0X0FFF; // first conversion = G1 ch 0
     uint16_t I2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG]&0X0FFF; // second conversion = G0 ch 0
     uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
-    
-    // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
-    // furthermore in some cases, only 2 currents from the 3 should be used (not in this version)
-    // in this version, we just use a fix setting for alias
-    // this is the alias being used and this code is normally not required because it is already in ADC init and here we use only 1 sequence for this debug
-    
-    //VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-    //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-    
-    int32_t i32_raw_Iu; int32_t i32_raw_Iv; int32_t i32_raw_Iw;
-    // Here we use permutation 0 (see below) so Iu = I1, Iv=I2 , Iw = I3(with cordic offset = 128)
-    i32_raw_Iu = (int32_t)I1; i32_raw_Iv = (int32_t)I2; i32_raw_Iw = (int32_t)I3; // here ADC in 12 bits
-    
-    // Whe have also to take care that there are 6 permutations of I1, I2, I3 with Iu, Iv, IW
-    // It seems that 3 could be used but each of them requires a different cordic offset to get valid Id, Iq (at park transform)
-    /*
-    // This code allows to test all 6 permutations changing debug_permutation and cordic_offset within ucProbe
-    // take care that a function updates bias when motor is disabled and must use a fix setting for alias!!
-    switch (debug_permutation) {
-        case 0:
-            i32_raw_Iu = (int32_t)I1; i32_raw_Iv = (int32_t)I2; i32_raw_Iw = (int32_t)I3; break; //cordic offset 128
-        case 1:
-            i32_raw_Iu = I1; i32_raw_Iv = I3; i32_raw_Iw = I2; break;
-        case 2:
-            i32_raw_Iu = I2; i32_raw_Iv = I1; i32_raw_Iw = I3; break;
-        case 3:
-            i32_raw_Iu = I2; i32_raw_Iv = I3; i32_raw_Iw = I1; break; // cordic offset 42
-        case 4:
-            i32_raw_Iu = I3; i32_raw_Iv = I1; i32_raw_Iw = I2; break; // cordic offset 213
-        default:
-            i32_raw_Iu = I3; i32_raw_Iv = I2; i32_raw_Iw = I1; break;
-    }
-    */
-       
-    /* 
-    // here some code that was prepared to use different settings for alias in order to sample the 2 most signicant currents depending on rotor position
-    // take care that this code has not been updated to use the good permutation between I12,3 and Iu,v,w.
-    // the code from infineon did not use a good permutation and so can't be used as model
-    switch (ui8_measured_phases){ // in case 1, use phase u and v, 2 = phase u and w ,  3 = phase v and w
-        case 1:
-            //ADC sequences - Iu -> Iv -> Iw 
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IW_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-            i16_raw_Iu = I1;
-            i16_raw_Iv = I2;
-            i16_raw_Iw = I3;
-        break;
-        case 2:
-            //ADC sequences - Iw -> Iu -> Iv 
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IV_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G0_CHANNEL);
-            i16_raw_Iu = I2;
-            i16_raw_Iv = I3;
-            i16_raw_Iw = I1;
-        break;
-        default:
-            //ADC sequences - Iw -> Iv -> Iu
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-            i16_raw_Iu = I3;
-            i16_raw_Iv = I2;
-            i16_raw_Iw = I1;
-        break;
-    }
-    */
-    
-    int32_t i32_Iu = (i32_raw_Iu -(int32_t)ADC_Bias_Iu ) << 3; // change from 12 bits to 15 bits to use Q15 in cordic
-    int32_t i32_Iv = (i32_raw_Iv - (int32_t)ADC_Bias_Iv ) << 3;
-    int32_t i32_Iw = (i32_raw_Iw - (int32_t)ADC_Bias_Iw ) << 3;
+    // Permutation 0: Iu = I1, Iv = I2, Iw = I3 (this requires cordic_offset = 128; other permutations need another offset)
+    // minus the bias (12 bits), then x8 to get 15 bits (the common mode error does not matter: Clarke removes it)
+    int32_t i32_Iu = ((int32_t)I1 - (int32_t)ADC_Bias_Iu) * 8;
+    int32_t i32_Iv = ((int32_t)I2 - (int32_t)ADC_Bias_Iv) * 8;
+    int32_t i32_Iw = ((int32_t)I3 - (int32_t)ADC_Bias_Iw) * 8;
 
-    int32_t i_avg = (((i32_Iu + i32_Iv + i32_Iw) * (int32_t) DIV_3)) >>  SCALE_DIV_3 ; 
-    i32_Iu -= i_avg;
-    i32_Iv -= i_avg;
-    i32_Iw -= i_avg;
-    // here we have the 3 phase currents without offset in 15 bits
-
-    debug_i32_Iu1 = i32_Iu;
-    debug_i32_Iv1 = i32_Iv;
-    debug_i32_Iw1 = i32_Iw;
-    //debug_i_avg = i_avg;
-
-// measure IDC
-        //the resistance/gain in TSDZ8 is 4X smaller than in TSDZ2; still ADC is 12 bits instead of 10; so ADC 12bits TSDZ8 = ADC 10 bits TSDZ2
-        // in TSDZ2, we used only the 8 lowest bits of adc; 1 adc step = 0,16A
-        // In tsdz8, the resistance is (I expect) 0.003 Ohm ; So 1A => 0,003V => 0,03V (gain aop is 10)*4096/5Vcc = 24,576 steps
-        //      SO 1 adc step 12bits = 1/24,576 = 0,040A
-        // For 10 A, TSDZ2 should gives 10/0,16 = 62 steps
-        // For 10 A, TSDZ8 shoud give 10*24,576 steps = 246 steps
-        // to convert TSDZ8 steps 12bits  in the same units as TSDZ2, we shoud take ADC12bits *62/245,76 = 0,25 and divide by 4 (or >>2)
-        // current is available in gr0 result 15 in queue 0 p2.8 and/or in gr1 result 152 (p2.8)
-        // both results use IIR filters and so results are in 14 bits instead of 12 bits
-        // use measurement from the 2 groups
-    // changed when using infineon init for vadc (result in 12bits and in ch 1)
-    uint32_t ui32_temp_adc_battery_current_15b = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_I4_RESULT_REG ) & 0xFFFF) <<3; // change from 12 to 15 digits 
+    // ---- 2) battery current (Idc) ----
+    // TSDZ8: 1 ADC step (12 bits) = 0.04 A; TSDZ2 units (0.16 A per step) = ADC 12 bits >> 2 = 15 bits >> 5
+    uint32_t ui32_temp_adc_battery_current_15b = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_I4_RESULT_REG ) & 0xFFFF) << 3; // 12 -> 15 bits
     ui32_adc_battery_current_15b = ui32_temp_adc_battery_current_15b;
+    i32_adc_battery_current_iir_q5 += (((int32_t) ui32_temp_adc_battery_current_15b << 5) - i32_adc_battery_current_iir_q5) >> 5; // IIR, alpha = 1/32
+    uint32_t ui32_adc_battery_current_15b_filtered = (uint32_t) i32_adc_battery_current_iir_q5 >> 5;
+    if (ui32_adc_battery_current_15b_filtered > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
+        ui32_adc_battery_current_15b_filtered = 255 << 5;
+    }
+    ui8_adc_battery_current_filtered = ui32_adc_battery_current_15b_filtered >> 5;
 
-    uint32_t ui32_adc_battery_current_15b_moving_average = update_moving_average(ui32_temp_adc_battery_current_15b);
-    if (ui32_adc_battery_current_15b_moving_average > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
-        ui32_adc_battery_current_15b_moving_average = 255 << 5;
-    }  
-    ui8_adc_battery_current_filtered = ui32_adc_battery_current_15b_moving_average  >> 5;
+    // ---- 3) Clarke transform using only 2 phases (the phase excluded in ISR0 is rebuilt: Iu + Iv + Iw = 0) ----
+    int32_t i32_alpha;
+    int32_t i32_beta;
+    switch (ui8_adc_phase_excluded) {
+        case 1:  // U excluded (Iu = -(Iv + Iw))
+            i32_alpha = -(i32_Iv + i32_Iw);
+            i32_beta  = ((i32_Iv - i32_Iw) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;
+            break;
+        case 2:  // V excluded (Iv = -(Iu + Iw))
+            i32_alpha = i32_Iu;
+            i32_beta  = -(((i32_Iu + 2 * i32_Iw) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3);
+            break;
+        default: // W excluded (Iw = -(Iu + Iv))
+            i32_alpha = i32_Iu;
+            i32_beta  = ((i32_Iu + 2 * i32_Iv) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;
+            break;
+    }
 
-// perform security checks
-    //security checks: could be moved after calculating Id, IQ if cordic is used
-    // RMS IIR phase (32 bits suffisent)
-
-    // carrés des phases
-    uint32_t i32_Iu2 = (i32_Iu >> 3) * (i32_Iu >> 3); // reduce to 12 * 12 bits to avoid overflow in i32 in systicks
-    uint32_t i32_Iv2 = (i32_Iv >> 3) * (i32_Iv >> 3);
-    uint32_t i32_Iw2 = (i32_Iw >> 3) * (i32_Iw >> 3);
+    // ---- 4) security checks ----
+    // |I|² in ADC counts² (12 bits units to avoid overflow). |I| is the peak amplitude of the phase currents and is never smaller
+    // than the largest phase current, so one threshold covers the 3 phases (and there is no ripple at the electrical frequency).
+    int32_t i32_alpha_12b = i32_alpha >> 3;
+    int32_t i32_beta_12b  = i32_beta >> 3;
+    uint32_t ui32_Imag2 = (uint32_t) (i32_alpha_12b * i32_alpha_12b + i32_beta_12b * i32_beta_12b);
 
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
-    // Phase current Peak protection
-    if(i32_Iu2 > PHASE_PEAK_TRIP2 || i32_Iv2 > PHASE_PEAK_TRIP2 || i32_Iw2 > PHASE_PEAK_TRIP2) {
+    // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)
+    if ((ui32_ms_counter > PROTECTION_START_DELAY_MS) && (ui32_Imag2 > CURRENT_PEAK_TRIP2)) {
         fault_phase_current_peak = true;
         motor_disable_pwm();
         ui8_motor_enabled = 0;
     }
     #endif
 
-    // RMS IIR phase (assembleur-like)
-    int32_t diff;
-    diff = (int32_t)i32_Iu2 - (int32_t)ui32_Iu_rms_2_filt;
-    ui32_Iu_rms_2_filt += diff >> PHASE_RMS_ALPHA;
-    diff = (int32_t)i32_Iv2 - (int32_t)ui32_Iv_rms_2_filt;
-    ui32_Iv_rms_2_filt += diff >> PHASE_RMS_ALPHA;
-    diff = (int32_t)i32_Iw2 - (int32_t)ui32_Iw_rms_2_filt;
-    ui32_Iw_rms_2_filt += diff >> PHASE_RMS_ALPHA;
-
-    // RMS moteur (somme carrés)
-    ui32_Imotor_rms_2_filt = ui32_Iu_rms_2_filt + ui32_Iv_rms_2_filt + ui32_Iw_rms_2_filt; 
-
     #ifndef DISABLE_IDC_FAST_PROTECTION
     // Idc fast protection
-    if(ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
+    if (ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
         fault_idc_fast = true;
         motor_disable_pwm();
         ui8_motor_enabled = 0;
     }
     #endif
 
-// calculate clack transform 
-    int32_t I_Alpha_1Q31;
-    int32_t I_Beta_1Q31;
-    // when we use the 3 phase currents; I32_Ix is in 15 bits
-    I_Alpha_1Q31 = (((i32_Iu << 1) - (i32_Iv + i32_Iw)) * (int32_t) DIV_3) >> SCALE_DIV_3 ; // !! here in 15 bits even if less accurate
-    I_Beta_1Q31 = ((i32_Iv - i32_Iw) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;
-    //debug_Ialpha = I_Alpha_1Q31  ; // to get same units as Iu,Iv,Iw
-    //debug_Ibeta = I_Beta_1Q31 ;
+    // IIR on |I|² for the slow protection done in systick (alpha = 1/2^PHASE_RMS_ALPHA)
+    ui32_Imag2_filt += ((int32_t) ui32_Imag2 - (int32_t) ui32_Imag2_filt) >> PHASE_RMS_ALPHA;
 
-    /* // if we want to use only 2 phases depending on rotor position; this was with cordic and so with 14 more bits!!!!!
-    switch (ui8_measured_phases){
-        case 1:
-            //ADC sequences - Iu -> Iv -> Iw
-            I_Alpha_1Q31 = i32_Iu << CORDIC_SHIFT;
-            I_Beta_1Q31 = (i32_Iu + (i32_Iv << 1)) * (DIV_SQRT3_Q14 <<(CORDIC_SHIFT-14));
-            break;
-        case 2:
-            //ADC sequences - Iw -> Iu -> Iv 
-            I_Alpha_1Q31 =  i32_Iu << CORDIC_SHIFT;
-            I_Beta_1Q31 =  (i32_Iu + (i32_Iw << 1)) * (-(DIV_SQRT3_Q14 <<(CORDIC_SHIFT-14)));
-            break;
-        default:
-            //ADC sequences - Iw -> Iv -> Iu
-            I_Alpha_1Q31 = (-(i32_Iv + i32_Iw)) << CORDIC_SHIFT;
-            I_Beta_1Q31 = (i32_Iv - i32_Iw) * (DIV_SQRT3_Q14 << (CORDIC_SHIFT-14));
-            break;
-    }
-    */                    
-// apply park transform
-    // 1) using table sinus
-    // here we keep phases currents in 15 bits (it could be different for Cordic)
-    // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8) 
+    // ---- 5) Park transform (Id, Iq) ----
+    // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8)
     uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
     int16_t i16_id;
     int16_t i16_iq;
-    // get Id, Iq with table
-    park_transform_q15((int16_t) I_Alpha_1Q31, (int16_t) I_Beta_1Q31, ui16_angle, &i16_id, &i16_iq);
-    if (ui8_id_iq_counter){ //used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements; here we take 64 measurements
+    park_transform_q15((int16_t) i32_alpha, (int16_t) i32_beta, ui16_angle, &i16_id, &i16_iq);
+    if (ui8_id_iq_counter){ // used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements; here we take 64 measurements
         i32_id_sum += i16_id;
         i32_iq_sum += i16_iq;
         ui8_id_iq_counter--;
-    } 
-
-    //debug_I1 = I1; debug_I2 = I2; debug_I3 = I3; // 12 bits  
-    //debug_Iu = i32_Iu; debug_Iv = i32_Iv; debug_Iw = i32_Iw;// 15 bits
-    //debug_Iuvw =  debug_Iu + debug_Iv +debug_Iw;  // so in 15 bits
-    //debug_va = ui16_a; debug_vb = ui16_b; debug_vc = ui16_c; // to debug
-    //debug_cordic_offset = (int32_t)(((uint16_t)cordic_offset) <<8);
-    //debug_Ialpha = (I_Alpha_1Q31 );  debug_Ibeta = (I_Beta_1Q31 ) ;
-    //debug_id += ((i16_id - debug_id) + ((i16_id - debug_id > 0) ? 1 : (i16_id - debug_id < 0 ? -1 : 0))) >> 4;
-    //debug_iq += ((i16_iq - debug_iq) + ((i16_iq - debug_iq > 0) ? 1 : (i16_iq - debug_iq < 0 ? -1 : 0))) >> 4;
+    }
     debug_angle = (int32_t) ui16_angle_for_id_prev_q8_8 ;
     debug_raw_id = i16_id; debug_raw_iq = i16_iq; // in 15 bits
-
-    /*
-    // With cordic ; !!!!!!!!!! code has to be checked ; there are some schanges required
-    // calculate I alpha and I beta
-    // I_Alpha = (2 * I_U - (I_V + I_W))/3   // ou Ialpha = (2/3) * (Ia - 0.5*Ib - 0.5*Ic)
-    //HandlePtr->I_Alpha_1Q31 = ((CurrentPhaseU << 1) - (CurrentPhaseV + CurrentPhaseW)) * (DIV_3 << (CORDIC_SHIFT-14));
-    // DIV3 = 5461 ; 1/3 = 5461 / (1<<14).; we avoid dividing by 1<<14 in order to get the value from 12 bit to 12+14 = 28 bit
-    //    I_Alpha_1Q31 = ((i32_Iu << 1) - (i32_Iv + i32_Iw)) * DIV_3 ;
-
-    //  I_Beta = (I_V - I_W)/√3 in 1Q31
-    //HandlePtr->I_Beta_1Q31 = (CurrentPhaseV - CurrentPhaseW) * (DIV_SQRT3_Q14 << (CORDIC_SHIFT-14));
-    // here also we avoid >>14 in order to get the adc 12 bits +14 bits for better accuracy
-    //    I_Beta_1Q31 = (i32_Iv - i32_Iw) * DIV_SQRT3_Q14 ;
-    // prepare parktransform with cordic
-    // General control of CORDIC Control Register 
-    MATH->CON = CORDIC_ROTATION_MODE;
-    uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
-    MATH->CORDZ = (( int32_t) ui16_angle) << 16; // we convert angle in 0/65536 to Q31 
-    // Y = I_Alpha 
-    MATH->CORDY = I_Alpha_1Q31;
-    // X = I_Beta. Input CORDX data, and auto start of CORDIC calculation (~62 kernel clock cycles) 
-    MATH->CORDX = I_Beta_1Q31;
-    // Wait if CORDIC is still running calculation 
-    while (MATH->STATC & 0x01)
-    {
-        continue;
-    }
-    // Read CORDIC results Iq and Id - 32-bit. CORDIC Result Register [7:0] are 0x00 
-    int32_t i32_iq = MATH->CORRX;
-    i32_iq >>= CORDIC_SHIFT; // shift 14
-    i32_iq = (i32_iq * 311) >> 8;   // x MPS/K.;
-    //Idem for Id
-    int32_t i32_id = MATH->CORRY;
-    i32_id >>= CORDIC_SHIFT;
-    i32_id = (i32_id * 311) >> 8;   // x MPS/K.;    
-    // here id and iq are equivalent to 15 bits
-    debug_id = i32_id;
-    debug_iq = i32_iq;
-    */
-
-    // to debug
-    //uint16_t temp1e  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
-    //temp1e = temp1e - start_ticks;
-    //if (temp1e > debug_time_ccu8_irq1e) debug_time_ccu8_irq1e = temp1e; // store the max enlapsed time in the irq
-
 
     #if (DEBUG_IRQ1_TIME == (1))
     uint16_t temp1  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
     temp1 = temp1 - start_ticks;
     if (irq1_min > temp1) irq1_min = temp1; // store the min enlapsed time in the irq
-    if (irq1_max < temp1) irq1_max = temp1; // store the min enlapsed time in the irq
-    #endif
+    if (irq1_max < temp1) irq1_max = temp1; // store the max enlapsed time in the irq
     debug_isr1_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    #endif
 }  // end of CCU8_1_IRQ
 
 
@@ -1291,6 +1135,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
         pll.ui32_phase_acc_q8_24 = ((uint32_t)hall_center_q8_8) << SPEED_FRAC_BITS;
         pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
         pll.ui32_pll_step_q8_24 = 0;
+        pll.ui32_hall_step_q8_24 = 0; // speed = 0 (rpm, erps, velocity are derived from it)
         pll.i32_integrator_q8_19 = 0; // Q19 because ki is in Q11 (so it is q8 /q11)
         pll.hall_transition_count = 0;  // reset count
         // IMPORTANT: remettre la référence pour éviter rebouclage immédiat
@@ -1548,6 +1393,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
 
 /* ---------------- Accessors ---------------- */
 inline uint16_t pll_get_angle_q8_8(void) { return g_pll_phase_q8_8; }
+uint16_t pll_get_half_step_q8_8(void) { return (uint16_t)(pll.ui32_pll_step_q8_24 >> 17); } // >>16 = one PWM step in Q8.8, >>17 = half a step
 
 //  rpm 	erps	us/rotation	us/transition	step_q8_24  velocity_q8_8X1024  PWM/transition
 //  100	   7	     150000	        25000	   1507006           447               475,0

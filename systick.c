@@ -592,46 +592,29 @@ void update_lead_angle(void)
 
 // security checks in systick
 // Timer / persistance 
-static uint16_t t_phase_rms_persist = 0;
-static uint16_t t_motor_rms_persist = 0;
+static uint16_t t_current_rms_persist = 0;
 static uint16_t t_idc_slow_persist = 0;
 // Timer anti ramp up (avoid ramp up when soft error occured for some ms)
 static uint16_t t_ramp_up_delay = 0; // compteur en ticks de SysTick (1 tick = 1 ms par exemple)
 static bool duty_limit_active = false;
-static bool fault_phase_rms = false;
-static bool fault_motor_rms = false;
+static bool fault_current_rms = false;
 static bool fault_Idc_slow = false;
 
 void systick_security_checks(void){
     duty_limit_active = false; // reset the general flag
  
-    // --- Phase RMS protection (sans sqrt) ---
-    // find max of filtered values
-    uint32_t ui32_Iphase_max2 = ui32_Iu_rms_2_filt;
-    if(ui32_Iv_rms_2_filt > ui32_Iphase_max2) ui32_Iphase_max2 = ui32_Iv_rms_2_filt;
-    if(ui32_Iw_rms_2_filt > ui32_Iphase_max2) ui32_Iphase_max2 = ui32_Iw_rms_2_filt;
-
-    // Check on max of each phase rms
-    if(ui32_Iphase_max2 > PHASE_RMS_WARN2) {
-        t_phase_rms_persist++;
-        if(t_phase_rms_persist > 20){
-            t_phase_rms_persist--;
-            fault_phase_rms = true;
-            duty_limit_active = true;
-            t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
-        } 
-    } else t_phase_rms_persist = 0;
-
-    // --- Motor RMS protection --- motor rms = sum of the 3 phase rms
-    if(ui32_Imotor_rms_2_filt > IMOTOR_RMS_WARN2) {
-        t_motor_rms_persist++;
-        if(t_motor_rms_persist > 100) {
-            t_motor_rms_persist--;
-            fault_motor_rms = true;
+    // --- Current vector protection (sans sqrt) ---
+    // ui32_Imag2_filt = IIR of alpha² + beta² = square of the peak amplitude of the phase currents
+    // (replaces the 3 phase RMS checks and the motor RMS check; same threshold as the former motor RMS check)
+    if(ui32_Imag2_filt > CURRENT_RMS_WARN2) {
+        t_current_rms_persist++;
+        if(t_current_rms_persist > 100) {
+            t_current_rms_persist--;
+            fault_current_rms = true;
             duty_limit_active = true;
             t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
         }
-    } else t_motor_rms_persist = 0;
+    } else t_current_rms_persist = 0;
 
     // Idc slow
     // ui8_adc_battery_current_filtered is in TSDZ2 units (0..255) while IDC_SLOW_WARN is in 15 bits (<<5)
@@ -649,8 +632,7 @@ void systick_security_checks(void){
     if(t_ramp_up_delay > 0) {
         t_ramp_up_delay--;
         if (t_ramp_up_delay == 0){ //reset the reasons
-            fault_phase_rms = false;
-            fault_motor_rms = false;
+            fault_current_rms = false;
             fault_Idc_slow = false;
             duty_limit_active = false;         
         }

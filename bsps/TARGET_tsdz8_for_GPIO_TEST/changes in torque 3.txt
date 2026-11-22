@@ -1,0 +1,291 @@
+torque is created from tsdz8_torque_2
+
+It is based on issues detected by claude ia when I provided the files from torque_2.
+
+One major issue is that park transform did not use the angle (prv was always 0)
+Security checks were nor really efficient
+
+Voici le début de la discussion:
+Je suis en train de lire `motor.c` en entier (j'en suis à la ligne 1250 sur 1591, le PLL), après `systick.c`. Ensuite je vérifie quelques macros dans `main.h`, puis je vous donne l'analyse.
+
+Je ne peux pas retrouver l'analyse commencée la dernière fois, donc voici une relecture complète de `systick.c` et `motor.c` faite à partir de zéro. C'est une analyse statique (lecture du code, quelques calculs numériques). Rien n'a été exécuté sur la cible.
+
+## Points les plus importants
+
+1. **L'angle de la transformée de Park n'est jamais renseigné.** `ui16_angle_for_id_prev_q8_8` est déclarée (`motor.c:260`) et lue (`motor.c:1047`), mais aucun fichier envoyé ne lui assigne de valeur. Park travaille donc avec un angle constant de 180°, et Id/Iq n'ont plus de sens. L'optimiseur de lead angle de `update_lead_angle()` est alors piloté par du bruit. Il faudrait mémoriser dans ISR0 l'angle rotor sans lead (`ui16_angle_no_lead_q8_8`) et utiliser celui du cycle précédent. Si ça fonctionnait avant, regardez la dernière modification (peut-être `change_to_roll_back.txt`).
+
+2. **La protection `IDC_SLOW_WARN` ne peut jamais se déclencher** (`systick.c:637`). Elle compare `ui8_adc_battery_current_filtered` (maximum 255) à 5184, qui est une valeur en échelle 15 bits (`<<5`). Comparez à `IDC_SLOW_WARN >> 5` (162), ou décalez la mesure de 5 bits.
+
+3. **Le lead total peut sauter à 45° au lieu de ~0°** (`systick.c:569` et `587`). Une correction négative avec une base faible fait déborder l'addition en `uint16_t`. Exemple calculé : base 1,6° et correction −7° donnent 64553, ce qui est clampé à 45°. Calculez en `int32_t` et clampez entre 0 et le maximum.
+
+4. **Les seuils de protection phase sont peu crédibles.**
+   - `PHASE_PEAK_TRIP` vaut 800×2,8 = 2240, au-dessus de la pleine échelle de l'ADC (±2047). Il ne se déclenche que si le biais dérive.
+   - `PHASE_RMS_WARN` correspond à une crête sinus de ~2036, soit pratiquement jamais.
+   - `IMOTOR_RMS_WARN` correspond à ~1697.
+   - Le « nominal » est traité comme crête et comme RMS selon l'endroit. Je recalibrerais avec le vrai shunt, et j'ajouterais un déclenchement sur saturation brute de l'ADC.
+   - Dans `main.c`, l'activation de l'IRQ matérielle de surcourant `VADC0_G0_0` est commentée (« not yet updated for infineon init »). Le handler de `motor.c:452` est donc inactif. Avec les points 2 et 4, la seule protection vraiment effective est `IDC_FAST` dans ISR1.
+
+5. **La vitesse reste figée après l'arrêt.** Le timeout Hall dans `pll_on_pwm_tick` (`motor.c:1289`) ne remet pas `ui32_hall_step_q8_24` à 0. `pll_get_erps()`, `pll_get_rpm()` et `pll_get_velocity()` gardent donc la dernière valeur. Dans `ebike_app.c`, l'ERPS sert à la condition d'arrêt moteur (ligne 701, `erps == 0`), à la réactivation, au walk assist et à la vitesse roue. Le lead angle reste aussi sur sa dernière valeur. Ajoutez `pll.ui32_hall_step_q8_24 = 0;` dans le bloc timeout, puis observez `debug_erps` après un arrêt pour confirmer.
+
+## Points moyens
+
+- **Démarrage du PLL :** `pll_init` (`motor.c:1256`) part du début du secteur, alors que les autres cas ajoutent +30°. L'erreur initiale peut atteindre 60° au lieu de 30°. Utiliser `+HALL_OFFSET_Q8_8` (ou la moitié de `ui16_sector_angle_q8_8`) serait plus cohérent.
+- **Déclenchement de la calibration Hall (`motor.c:731-748`) :**
+  - Au premier front après activation, l'intervalle vaut 0, donc la condition « vitesse > 500 rpm » est contournée et la calibration démarre à n'importe quelle vitesse.
+  - `valid_prev_hall_ticks` est mis à `true` avant la chaîne de tests, donc le test ligne 743 est toujours vrai et un échantillon à 0 µs peut être accumulé.
+  - Mémorisez la valeur de `valid_prev_hall_ticks` avant de la modifier. `ui8_prev_hall_pattern` n'est pas non plus réinitialisé au démarrage.
+- **`hall_calibrate()` (`motor.c:523`) :** `accum_angle` est un `int16_t` qui déborde (6144+65536). Le test `!= 65536u+offset` est toujours vrai, et le résultat n'est correct que grâce au modulo 2¹⁶. Utilisez un `uint32_t`.
+- **Accès concurrents :**
+  - `ui16_g_duty_cycle` est modifié par SysTick (`-=`, ramp) pendant que ISR0 (priorité plus haute) peut le remettre à 0 : la remise à zéro peut être perdue.
+  - `ui8_motor_enabled` n'est pas `volatile` alors qu'ISR1 l'écrit.
+  - En revanche, le snapshot cadence sans masquage d'IRQ est acceptable : au pire un front est décalé d'1 ms.
+- **`step_q15` (`systick.c:555`) :** il peut déborder en `int32` si Iq est minuscule et Id grand (ex. Id=32767, Iq=1). Plafonnez-le à 32768 avant la multiplication.
+- **Capture du biais ADC :** `capture_3_phase_current_offset()` tourne dès que `ui8_motor_enabled == 0`, y compris juste après un déclenchement, quand les courants décroissent encore. Ajoutez un délai après la coupure.
+
+## Points mineurs
+
+- La tension batterie (`systick.c:297`, `719`) et le frein sont lus sans filtrage ni persistance : un seul échantillon bruité déclenche la rampe descendante.
+- `init_lead_tables()` utilise des flottants logiciels et s'exécute dans l'ISR SysTick au premier passage. Appelez-la à l'init.
+- Capteur roue : aucun anti-rebond dans l'ISR, un rebond écrase le dernier front. Un intervalle minimum dans `collect_wheel_cadence_data` suffirait.
+- Les flags `fault_phase_rms`, `fault_motor_rms` et `fault_Idc_slow` sont statiques, écrits mais jamais lus, donc non signalés à l'afficheur.
+- Plusieurs commentaires sont périmés : ±10°/±4°/±7° pour la correction, 5 % contre 3 %, défaut 100 contre 40, pas 0,02–0,35° contre 0,01–0,08°.
+- Charge ISR : ISR0 (5–18 µs) plus ISR1 (12–16 µs) peut atteindre ~34 µs sur 52,6 µs de période PWM. C'est correct, mais il vaut mieux le surveiller si vous ajoutez du code.
+- Je n'ai pas pu vérifier dans le manuel XMC1000 si lire `MATH->QUOT` juste après le lancement de la division est sûr. Si le délai est inférieur à ~32 cycles, ajoutez une attente sur `DIVST.BSY`.
+
+## Ce qui est correct
+
+- Les constantes de conversion du PLL (rpm, erps, vitesse) sont cohérentes avec 19 kHz.
+- La table sinus est antisymétrique et correctement mise à l'échelle (770 à 90° avec l'harmonique 3).
+- Clarke et Park respectent les formules standard.
+- L'interpolation de la table de lead angle ne déborde pas (produit ≤ 2³⁰).
+- La table de transitions de cadence correspond aux commentaires.
+- Le calcul des pas de rampe est juste.
+- `IDC_FAST_TRIP` est cohérent avec l'échelle 15 bits.
+- L'accumulateur de phase 32 bits est sûr vis-à-vis du wrap.
+
+Souhaitez-vous que je prépare les correctifs pour les cinq premiers points ?
+
+
+++++++++++++++++++++++++++++++++ rs +++++++++
+
+Les correctifs pour les cinq points sont prêts : un patch (`correctifs_systick_motor.patch`, appliquable avec `patch -p1`) et les deux fichiers déjà corrigés, `systick.c` et `motor.c`. Les fins de ligne CRLF sont conservées. J'ai vérifié que le patch reproduit exactement les fichiers corrigés, mais je n'ai pas pu compiler (pas de toolchain XMC ici), donc compilez et testez sur le banc avant la route.
+
+**Ce qui a changé**
+
+1. **Angle de Park (`motor.c`) :** ISR0 mémorise l'angle rotor sans lead calculé au cycle précédent dans `ui16_angle_for_id_prev_q8_8`, avant de le recalculer. ISR1 s'en sert pour Id/Iq, comme le prévoyait votre commentaire. `cordic_offset = 128` a été réglé quand l'angle valait 0, donc **Id et Iq peuvent changer de signe ou de phase** : vérifiez Id≈0 à vide et qu'il suit bien le lead angle, et refaites le réglage de `cordic_offset` si besoin.
+2. **`IDC_SLOW_WARN` (`systick.c`) :** la mesure est décalée de 5 bits avant la comparaison, donc les deux côtés sont dans la même échelle.
+3. **Lead total (`systick.c`) :** le total est calculé en `int32_t`, puis clampé entre 0 et 45° après ajout du field weakening. J'ai aussi plafonné `step_q15` à 1.0 pour éviter l'overflow signé.
+4. **Protection phase (`motor.c`) :** j'ai ajouté un déclenchement si un ADC phase brut est à moins de 8 comptes de la saturation. Il n'est actif que moteur activé, pour ne pas déclencher au démarrage.
+5. **Vitesse figée (`motor.c`) :** le timeout Hall remet maintenant `ui32_hall_step_q8_24` à 0, donc rpm, erps et vitesse retombent à 0 à l'arrêt.
+
+**Ce que je n'ai pas modifié**
+
+- Les valeurs des seuils (`PHASE_PEAK_ADC_NOMINAL` et les ratios) : elles dépendent de votre shunt et de votre gain, et je ne les connais pas. Ce serait la prochaine étape.
+- La réactivation de l'IRQ matérielle de surcourant `VADC0_G0_0` : elle demande de reprendre la configuration dans `adc.c`.
+
+**À tester en priorité**
+
+- Si le point 4 déclenche à tort (faux positifs au démarrage ou en charge), augmentez `PHASE_ADC_SAT_MARGIN`, ou réglez-le à 0 pour désactiver la détection de saturation.
+- Après le point 5, `ui16_motor_speed_erps` doit retomber à 0 à l'arrêt du moteur. Le moteur sera alors coupé comme prévu quand cadence et duty sont à 0.
+
+-------------------------------- ci dessous la rs suite à une demande de simplification de ISR1
+Je relis ISR1 telle qu'elle est dans la version 2 pour repérer ce qui peut être déplacé ou supprimé.
+
+Oui, et l'essentiel du gain ne demande pas de changer votre logique. Sur les ~250 lignes d'ISR1, environ 100 sont du code commenté (variantes CORDIC, permutations, alias). Voici les simplifications par ordre croissant de risque.
+
+## 1. Sans risque
+- **Supprimer les blocs commentés** (CORDIC, permutations, alias) ou les déplacer dans un fichier de notes.
+- **Retirer `i_avg`.** Clarke est insensible à un décalage commun aux trois phases : α = (2Iu − Iv − Iw)/3 et β = (Iv − Iw)/√3 le suppriment déjà. Cela économise une multiplication, trois soustractions et les écritures de debug associées, sans changer Id/Iq.
+- **Remplacer la moyenne glissante de 64 points de l'Idc par un IIR** (`idc += (raw − idc) >> 6`). Le comportement est proche et on supprime le buffer et `update_moving_average`.
+- Mettre sous `#if` les mesures de temps et les `debug_*` écrits à chaque cycle.
+
+## 2. Changer le type de protection (le plus gros gain)
+Le module du vecteur courant, |I|² = α² + β² (déjà calculable via Clarke), remplace avec avantage les 3 carrés + 3 IIR + somme + 3 comparaisons :
+
+- Pour des courants équilibrés, |I| est l'amplitude crête des phases : constant, **sans ondulation**, donc pas besoin de moyenner sur une période électrique, même à basse vitesse.
+- Il est toujours supérieur ou égal à la plus grande phase (|I|² = ⅔·Σik² ≥ max ik²), donc un seul seuil couvre aussi un défaut sur une seule phase.
+- Le mélange « crête » et « RMS » du seuil actuel disparaît. Le seuil de crête et le seuil « RMS » deviennent la même grandeur, mesurée sur des durées différentes.
+
+ISR1 ne garde que deux comparaisons rapides (|I|² et Idc fast). Le reste passe dans SysTick : on accumule `|I|²` dans la même fenêtre de 64 échantillons que Id/Iq (plus de 5·10⁸ au maximum, donc pas de dépassement de 32 bits en unités de 12 bits). SysTick applique alors un seul contrôle « courant vecteur », au lieu de phase RMS + moteur RMS, en plus d'`Idc_slow`.
+
+Les seuils sont à recalibrer dans ce nouveau domaine. Un garde-fou à la compilation permet d'éviter l'erreur de 2240 > 2047 :
+
+```c
+#define CURRENT_PEAK_TRIP_COUNTS  1800   // amplitude crête, comptes ADC 12 bits
+#if (CURRENT_PEAK_TRIP_COUNTS >= 2000)
+#error "peak trip above ADC full scale: protection can never fire"
+#endif
+```
+
+Il faut aussi vérifier qu'une phase saturée seule (≈1365 sur le vecteur) soit détectée ou acceptée selon vos besoins. Un vrai surcourant fait monter les trois phases et donne un vecteur ≥ 2047, donc il est bien capté. Mon test de saturation brute devient alors inutile.
+
+## 3. Optionnel : toujours 2 phases
+Au lieu de reconstruire la phase invalide, calculer α et β directement à partir des deux meilleures phases (celle à CR maximal est exclue dans ISR0, sans seuil) :
+
+```c
+switch (ui8_adc_phase_excluded) {
+  case 1: alpha = -(iv + iw);  beta = ((iv - iw)     * DIV_SQRT3_Q14) >> SCALE_DIV_3; break; // U exclue
+  case 2: alpha = iu;          beta = -((iu + 2*iw)  * DIV_SQRT3_Q14) >> SCALE_DIV_3; break; // V exclue
+  default: alpha = iu;         beta = ((iu + 2*iv)   * DIV_SQRT3_Q14) >> SCALE_DIV_3; break; // W exclue
+}
+```
+
+On supprime les constantes de fenêtre ADC, le flag de reconstruction et la bascule 3/2 phases (donc aussi les sauts de décalage à la bascule). Le prix est un bruit plus élevé sur α et β (environ ×1,2 et ×1,6 en écart-type). Surtout, cela suppose **définitivement** que la phase à CR maximal est la moins fiable. Je n'ai pas pu le vérifier, donc je ne le ferais qu'après une mesure à l'oscilloscope. Sinon, gardez la version actuelle avec seuil.
+
+## Ce que je ne toucherais pas
+`collect_wheel_cadence_data()` dans ISR1 : il faut la résolution de 19 kHz sur les fronts. Le déplacer dans ISR0 serait possible, mais ISR0 n'est guère plus léger (5 à 18 µs).
+
+Je n'ai pas profilé le gain en temps. Il devrait se compter en microsecondes sur vos 12 à 16 µs, et votre mesure `DEBUG_IRQ1_TIME` existante permettra de le chiffrer. Avant de remplacer les anciennes protections, je conserverais une version de test qui journalise à la fois max(|Iu|, |Iv|, |Iw|) et |I|, pour confirmer sur le terrain qu'ils sont cohérents.
+
+Voulez-vous que je prépare un patch v3 avec les points 1 et 2 (plus le garde-fou à la compilation), en laissant le point 3 de côté en attendant votre vérification à l'oscilloscope ?
+
+
+
+
+------------------ et le message qui annonce les nouveaux fichiers motor.c et .h et systick.c et .hall
+Je relis maintenant les protections côté `systick.c`, `motor.h`, `main.h`, et les utilisateurs des variables que je vais renommer.
+
+Je vérifie la syntaxe du nouveau code d'ISR1 avec des stubs, ainsi que l'équivalence numérique des formules. Le script précédent a planté à cause d'une syntaxe shell, je le relance.
+
+Voici la version 3 : le patch `correctifs_systick_motor.patch` et les quatre fichiers complets. `motor.c` et `systick.c` sont modifiés, mais `motor.h` et `systick.h` aussi, car des variables et des macros ont changé de nom, et vous en avez besoin pour compiler. Le patch est cumulatif : il part de vos fichiers d'origine, comme avant. J'ai vérifié qu'il reproduit exactement les fichiers fournis. Je n'ai pas pu compiler le projet complet (pas de toolchain XMC). J'ai seulement compilé le nouveau code d'ISR1 avec des stubs, sans erreur ni avertissement.
+
+## Ce qui a changé
+
+**ISR1 (`motor.c`)**
+- Le code passe de 280 à 103 lignes, surtout parce que les blocs commentés (CORDIC, permutations, alias) ont disparu.
+- Les lignes de code actives sont à peu près au même niveau (75 contre 78 à l'origine, et 91 avec ma version précédente). Le gain est surtout en lisibilité ; je n'ai pas pu mesurer le gain en temps, `irq1_max` vous le dira.
+- `i_avg` est supprimé.
+- La moyenne glissante de 64 points est remplacée par un IIR (`update_moving_average` et son buffer sont supprimés).
+- Les protections reposent maintenant sur |I|² = α² + β² : un seuil de crête immédiat, un seul IIR pour la protection lente, et plus de test de saturation brute.
+
+**Point 3 (toujours 2 phases)**
+- ISR0 choisit à chaque cycle la phase à exclure (celle à CR maximal, `ui8_adc_phase_excluded`).
+- ISR1 calcule α et β directement avec les deux autres phases (switch à 3 cas).
+- Le flag `ADC_EXCLUDE_HIGHEST_CR` permet de choisir la phase à CR minimal si l'oscilloscope montre l'inverse.
+- Les constantes de fenêtre ADC et le flag de reconstruction ont disparu.
+- Test numérique : α et β calculés avec 2 phases (la phase exclue étant aberrante) donnent la même chose qu'avec 3 phases, à 2 unités près sur 16000.
+
+**Seuils (`systick.h`)**
+- `CURRENT_PEAK_TRIP_COUNTS = 1800`, avec un `#error` si la valeur dépasse 2000.
+- `CURRENT_RMS_WARN2` est calculé pour garder l'ancien seuil effectif du contrôle « moteur RMS » (amplitude ≈ 1697).
+- Les macros `PHASE_PEAK_TRIP_RATIO` et `PHASE_RMS_WARN_RATIO` de `main.h` ne servent plus ; je les ai laissées.
+
+**SysTick (`systick.c`)**
+- Un seul contrôle remplace les contrôles de phase RMS et de moteur RMS. Il garde la persistance de 100 ms.
+
+## Un écart par rapport à ce que j'avais annoncé
+Au lieu d'accumuler |I|² dans la fenêtre de 64 échantillons, j'ai mis un IIR dans ISR1. C'est plus simple et indépendant de la logique de lead angle : le calcul de `update_lead_angle` s'arrête à basse vitesse, alors que c'est justement là que la protection doit continuer.
+
+## Point d'attention : retard au démarrage
+J'ai ajouté `PROTECTION_START_DELAY_MS` (200 ms) avant d'activer le seuil de crête. Avec un seuil de 1800 et des registres ADC encore à 0 au tout premier ISR1, un faux déclenchement serait mémorisé jusqu'à la remise sous tension. Si vous êtes sûr que la première conversion est toujours valide, vous pouvez le réduire.
+
+## À vérifier sur banc
+1. **Quelle phase exclure.** Tout le point 3 repose sur l'hypothèse que la phase à CR maximal est la moins fiable. À confirmer à l'oscilloscope avant d'aller plus loin.
+2. **Seuils.** 1800 est une valeur par défaut. Je ne connais pas votre shunt et le gain de vos phases, à adapter.
+3. **Journalisation de comparaison** : sur un tour, comparez |I| au maximum des courants de phase ; ils doivent être cohérents.
+4. **Temps d'ISR1** : relevez `irq1_max` pour chiffrer le gain, et gardez en tête la marge de 4 à 6 µs avant ISR0.
+5. **`cordic_offset`** à régler à nouveau avec la nouvelle version de l'angle de Park, comme indiqué précédemment.
+
+
+
+---------------------- suite de la discussion lorsue j'ai signalé que la somme des 3 Iu, Iv, Iw n'est pas nulle
+Je regarde d'abord comment le biais ADC est capturé (cadence d'appel et constante de temps du filtre). C'est l'explication la plus probable d'une somme non nulle même à faible duty.
+
+Un peu de dispersion est normale, mais pas un décalage moyen. Votre code de capture du biais explique bien un écart persistant, même à faible duty.
+
+**Ce qui est normal :** à chaque instant, la somme Iu+Iv+Iw fluctue de quelques comptes. Trois mesures indépendantes cumulent leur bruit (√3 fois celui d'une seule), plus la quantification ADC. En revanche, la **moyenne** de la somme doit rester proche de 0, et l'amplitude ne doit pas dépendre du courant. À faible duty, le problème de fenêtre d'échantillonnage dont nous avons parlé ne s'applique pas : la fenêtre autour du pic dure alors une vingtaine de microsecondes.
+
+**Ce qui n'est pas normal, et la cause la plus probable dans votre code**
+- `capture_3_phase_current_offset()` n'est appelée qu'environ toutes les 11 ms (`main.c:385`, condition `> 10`), et seulement quand `ui8_motor_enabled == 0`.
+- Elle utilise un filtre de constante 1/128, donc **τ ≈ 1,4 s** (128 appels × 11 ms), et il faut **~5 à 6 s** pour atteindre 98 % de la valeur réelle. Le biais part de 2048.
+- `ui8_motor_enabled` vaut 1 au démarrage (`ebike_app.c:65`). Si le moteur est activé peu après la mise sous tension, ou ne reste pas désactivé assez longtemps, une partie de l'offset réel (quelques dizaines de comptes sur chaque voie, par exemple) n'est pas corrigée. Avec un offset de 30 comptes, il en reste encore ~15 après 1 s.
+- Le biais n'est plus mis à jour une fois le moteur en marche : une dérive en température ou un changement du mode commun passe inaperçu.
+- Après un déclenchement ou une coupure, le biais peut être pollué : la capture démarre sans attendre que les courants soient retombés.
+
+**Une limite de l'indicateur « somme »**
+La somme ne révèle que la somme des décalages. Deux voies avec des offsets opposés (+5 et −5 comptes) donnent une somme nulle, mais créent un décalage dans α et β, donc une oscillation d'Id/Iq à la fréquence électrique. Pour voir cela, il faut la **moyenne de chaque voie** sur un nombre entier de périodes électriques, qui doit être nulle pour un moteur sain.
+
+**Autres causes possibles (bien moindres à faible duty)**
+- Tolérances des shunts et des amplificateurs : ~1 à 2 % de l'amplitude, soit une oscillation de la somme à la fréquence électrique, proportionnelle au courant.
+- Les voies I1 et I3 passent par le même convertisseur G1 et I2 par G0 : gain et offset un peu différents d'un groupe à l'autre.
+- I3 est échantillonné environ 0,5 µs après I1 et I2 : négligeable à faible duty et basse vitesse.
+
+**Comment trancher**
+1. Après plus de 10 s de moteur désactivé, relevez la moyenne de la somme à courant nul. Si elle est proche de 0, c'est bien le temps de convergence du biais.
+2. En marche, faites varier le courant : une somme constante indique un offset, une somme qui croît avec le courant indique un défaut de gain.
+3. Relevez ADC_Bias_Iu/Iv/Iw au cours du temps : ils doivent se stabiliser en quelques secondes.
+
+**Améliorations simples du biais** (je peux les ajouter si vous voulez) :
+- converger vite au démarrage (par exemple un filtre rapide les premières secondes, puis 1/128) ;
+- n'accepter la capture qu'après ~100 ms de PWM coupé ;
+- refuser un biais trop éloigné de 2048 (par exemple ±200).
+
+Dans la version 3, `i_avg` n'existe plus et la somme n'est plus calculée, donc ce défaut ne se voit plus. Pour continuer à le surveiller, je peux remettre dans ISR1 un `debug_Iuvw` (somme des trois courants bruts) sous `#if DEBUG`.
+
+
+
+----------------------------- question
+pour Idc, le ratio entre ampère et ADC est connu (voir un #define). Pour lu,Iv,Iw je ne le connais pas. Peux tu le déterminer si on suppose que le concepteur du controleur  a cherché à ce que la saturation de l'ADC se fasse environ au même moment. A no
+------------------------------ rs
+Je lis d'abord la valeur exacte de votre `#define` pour Idc et les constantes « nominales » associées. Votre message semble coupé après « A no… » : je réponds à la question posée et vous pourrez compléter.
+
+Votre message s'arrête à « A no… » : je réponds à la question posée. L'hypothèse donne seulement une fourchette de **0,08 à 0,10 A par comptes ADC (soit 10 à 12,5 comptes par ampère)**, pas une valeur unique.
+
+## Point de départ pour Idc
+- Votre `#define` donne 0,16 A par pas de 10 bits, soit **0,04 A par compte ADC 12 bits (25 comptes/A)**. Le commentaire de `motor.c` donne la même chose (shunt supposé 3 mΩ, gain 10, 5 V : 24,6 comptes/A).
+- Idc est unipolaire (0 à 4095), donc il sature vers **164 A**.
+- Les phases sont centrées sur 2048 : elles saturent à **±2047 comptes**, soit la moitié de la plage.
+
+## Deux lectures de « saturer au même moment »
+
+**A. Même courant en ampères.** Les deux voies saturent à 164 A.
+- Rapport phases : 2047,5 / 163,8 = **12,5 comptes/A, soit 0,08 A/compte**.
+- C'est exactement la moitié du gain de la voie Idc, parce que la plage est bipolaire.
+
+**B. Même point de fonctionnement.** Le courant batterie est lié à l'amplitude des phases par Idc ≈ (√3/2)·m·cosφ·I_crête. Avec votre LUT (harmonique 3 incluse), m ≈ 0,952 × duty/256 (en prenant 970 comptes pour la pleine modulation), soit Idc ≈ 0,825 · (duty/256) · cosφ · I_crête.
+- À duty 254 et cosφ = 1 : I_crête ≈ 1,22 × Idc, donc la saturation phase correspond à ≈ 200 A et le rapport vaut **≈ 10 comptes/A (0,1 A/compte)**.
+- À duty plus faible, le rapport serait encore plus petit (≈ 7 comptes/A à duty 180). La valeur de 10 comptes/A est donc un maximum, atteint seulement à pleine modulation.
+
+## Ce que cela implique, et un doute
+Ces deux lectures donnent un gain des voies de phase **2 à 2,5 fois plus faible** que celui de l'Idc. Or le cas le plus simple matériellement est un amplificateur identique pour les phases et l'Idc, avec un décalage de 2,5 V : 24,6 comptes/A, soit une saturation vers ±83 A, mais alors les deux voies ne saturent pas « au même moment ». Je ne peux pas trancher entre ces trois hypothèses à partir du code. Rappelons que le commentaire de `motor.c` dit « I expect » pour le shunt de 3 mΩ.
+
+L'impact est direct sur les seuils : avec 12,5 comptes/A, votre `PHASE_PEAK_ADC_NOMINAL = 800` vaudrait 64 A et le seuil de crête de 1800 comptes que j'ai mis en v3 équivaudrait à 144 A, donc inutile comme protection. Avec 25 comptes/A, 800 comptes = 32 A, ce qui correspond bien à votre `ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX` de 30 A (peut-être votre hypothèse d'origine).
+
+## Comment le mesurer sans matériel
+À basse vitesse et sous charge, avec Id ≈ 0 et cosφ ≈ 1, journalisez |I| = √(α² + β²) en comptes, le duty et l'Idc en ampères, puis calculez :
+
+`comptes/A ≈ |I|_comptes × 0,825 × (duty/256) / Idc_A`
+
+Faites plusieurs points. L'incertitude est d'environ 10 à 15 % (pertes, ondulation). Si le rapport trouvé est autour de 25, c'est le gain égal ; autour de 10 à 12, c'est l'hypothèse de saturation simultanée.
+
+Je peux ajouter dans `main.h` un `PHASE_ADC_COUNTS_PER_AMP` et exprimer les seuils de crête et RMS en ampères, avec la conversion automatique et le garde-fou à la compilation. Dites-moi si vous voulez que je le fasse, et si vous voulez compléter votre message coupé.
+
+
+
+-------------------- question
+Pour Idc, le ratio est celui défini dans le define (j'ai pu le contrôler avec un multimètre). Le constructeur annonce que le TSDZ8 est un moteur de 750W (avec une batterie 48V donc sans doute 52V quand pleinement chargée) et dit que le moteur peut accepter 23A en pointe. Dans ces conditions, est il logique que la saturation soit vers 164A. N'y a t'il pas une perte de précision inutile?
+---------------------rs
+Ce n'est pas optimal en termes de plage, mais cela n'a pas de conséquence pratique sur la précision.
+
+**Les chiffres**
+- 23 A de pointe, à 0,04 A par compte, font 575 comptes sur 4095, soit **14 % de la plage** (environ 9,2 bits utiles).
+- La résolution de 0,04 A représente 0,17 % de la pointe de 23 A.
+- Le firmware travaille de toute façon en pas de 0,16 A : `ui8_adc_battery_current_filtered` sature à 255 × 0,16 = 40,8 A, et le moyennage/IIR apporte du sous-LSB.
+- Votre plage utile (≈ 40 A) est donc déjà l'échelle du firmware, pas celle de l'ADC.
+
+**Pourquoi la plage est quand même aussi large (hypothèses, je ne le sais pas)**
+- Le même circuit d'amplification est probablement repris pour les phases et l'Idc. Pour les phases il faut une plage bipolaire : avec 24,6 comptes/A, ce serait ±83 A, ce qui est raisonnable pour des courants de phase supérieurs au courant batterie à basse vitesse.
+- Une marge pour les surcourants, les courts-circuits et les transitoires.
+- Un shunt faible (3 mΩ) pour limiter l'échauffement, et un gain de 10.
+
+Cela ne coûte pas de précision *utile*. Un gain plus élevé réduirait l'erreur de quantification, mais aussi amplifierait le bruit et les offsets analogiques. Pour vérifier que la plage n'est pas le facteur limitant, mesurez l'écart-type du résultat brut de `I4` à courant nul et vers 10 A : s'il est de 1 à 2 comptes, la quantification est comparable au bruit analogique, et il n'y a rien à gagner côté firmware.
+
+**Conséquence pour votre question précédente**
+Une saturation d'Idc à 164 A pour un moteur de 23 A de pointe n'est pas le résultat d'un choix « saturer en même temps que les phases ». L'hypothèse de saturation simultanée devient donc plus fragile. L'hypothèse de **gain égal (≈ 25 comptes/A, plage ±83 A)** me paraît désormais plus plausible, mais je ne peux pas la confirmer.
+
+Sous cette hypothèse :
+- `PHASE_PEAK_ADC_NOMINAL = 800` vaut 32 A, ce qui colle à vos 30 A d'origine (`ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX`) ;
+- le seuil de crête de 1800 comptes que j'ai mis en v3 vaut 72 A : probablement trop haut pour un moteur de 23 A de pointe. À fixer en ampères d'après les limites réelles du moteur et des MOSFET, une fois le rapport confirmé.
+
+La mesure par la formule du message précédent (|I| en comptes, duty et Idc en ampères, à basse vitesse sous charge) reste le moyen de trancher. Voulez-vous que j'ajoute `PHASE_ADC_COUNTS_PER_AMP` dans `main.h` et que j'exprime les seuils en ampères ?
+
