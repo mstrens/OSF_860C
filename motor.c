@@ -258,15 +258,22 @@ uint8_t hall_reference_angle = 0 ; // !! Is not in Q8_8 but only in uint8 ;This 
 
 // to calculate Id and optimise lead angle
 uint16_t ui16_angle_for_id_prev_q8_8; // rotor angle (no lead) estimated at the ADC sampling instant (PWM mid point); set in ISR0, used by Park in ISR1
+// Compensation added to this angle, in 1/16 of a PWM angle step (8 = half a step, 16 = one step, negative allowed); change it with ucProbe.
+// Default 0: the PLL angle published in ISR0 already looks ahead by about half a PWM period on average (hall events are handled up to one PWM period late).
+// To tune: at 2 speeds (e.g. 150 and 350 erps) the best cordic_offset must not depend on speed.
+volatile int16_t i16_park_comp_x16 = 0;
 
 // ---- Phases used for the Clarke transform: only 2 of the 3 ADC phase currents are used ----
 // The ADC samples at the peak of the center aligned counter (PWM mid point). For a phase with compare value CR, the usable window
 // around the peak is about (PWM_COUNTER_MAX - CR) - dead time: the phase with the HIGHEST CR has the shortest window (none at high duty).
 // ISR0 flags this phase for the next cycle and ISR1 computes alpha/beta from the 2 other ones (Iu + Iv + Iw = 0).
-// If a scope shows that the best window is on the phase with the LOWEST CR, set ADC_EXCLUDE_HIGHEST_CR to 0.
-#define ADC_EXCLUDE_HIGHEST_CR  (1)
+// Which phase is excluded can be changed on the fly with ucProbe (ui8_adc_exclude_rank) to find the best choice:
+//   0 = phase with the HIGHEST CR (default), 1 = phase with the LOWEST CR, 2 = phase with the MIDDLE CR.
+// Compare debug_id_var_q7 / debug_iq_var_q7 at high duty for the 3 values: the best one has the lowest noise.
+// When the best rank is known, this can be simplified back to a fixed choice.
+#define ADC_EXCLUDE_RANK_DEFAULT  (0)
+volatile uint8_t ui8_adc_exclude_rank = ADC_EXCLUDE_RANK_DEFAULT;
 volatile uint8_t ui8_adc_phase_excluded = 0; // phase NOT used by ISR1 for the current sample: 1 = U, 2 = V, 3 (or 0) = W
-uint16_t pll_get_half_step_q8_8(void); // half of the PLL angle step per PWM cycle (Q8.8), used to estimate the rotor angle at the ADC sampling instant
 volatile uint16_t ADC_Bias_Iu = 1 << 11; // ADC is 12 bits, 0 = mid point 
 volatile uint16_t ADC_Bias_Iv = 1 << 11; // ADC is 12 bits, 0 = mid point 
 volatile uint16_t ADC_Bias_Iw = 1 << 11; // ADC is 12 bits, 0 = mid point 
@@ -325,6 +332,8 @@ int32_t volatile debug_Iu;
 int32_t volatile debug_Iv;
 int32_t volatile debug_Iw;
 int32_t volatile debug_Iuvw;
+volatile int32_t debug_id_var_q7 = 0; // noise of the raw Id = variance in ADC counts² x 128 (divide by 128); used to compare settings (see DEBUG_PHASE_CURRENTS)
+volatile int32_t debug_iq_var_q7 = 0; // same for Iq
 int32_t volatile debug_Ialpha;
 int32_t volatile debug_Ibeta;
 int32_t volatile debug_angle;
@@ -650,6 +659,35 @@ __RAM_FUNC static __attribute__((always_inline)) inline void park_transform_q15(
     *Iq = Iq_tmp;
 }
 
+// ---------------- PLL states and variables (used by ISR0 and by the pll functions below) ----------------
+typedef enum { PLL_STATE_FREE=0, PLL_STATE_SMOOTHING, PLL_STATE_FREEZE } pll_state_e;
+
+
+typedef struct {
+    uint32_t ui32_phase_acc_q8_24;
+    uint32_t ui32_phase_acc_max_q8_24;
+    uint32_t ui32_pll_step_q8_24; // step to add at each PWM (include pll correction or not depending on the case); there is a test to avoid negative value
+    uint32_t ui32_hall_step_q8_24; // step to add at each PWM based only on the speed on previous sector
+    int32_t  i32_integrator_q8_19;
+    uint32_t pwm_counter;          // compteur global PWM only for pll purpose (timeout of hall)
+    uint32_t ui32_last_hall_pwm_count;  // compteur capturé au dernier front hall
+
+    uint16_t ui16_last_hall_phase_q8_8;
+    
+    // smoothing variables
+    pll_state_e pll_state;
+    uint32_t ui32_smoothing_step_q8_24;
+    uint32_t ui32_smoothing_remaining_q8_24;
+    uint32_t ui32_catchup_remaining_q8_24;
+
+    uint8_t  hall_transition_count; // to detect we got at lest 2 transitions to calculate the speed
+} pll_state_t;
+
+// used variable (3 pll functions + ISR0 reads the PLL step for the Park angle)
+pll_state_t pll;
+/* ---------------- Volatile / ISR shared ---------------- */
+uint16_t g_pll_phase_q8_8 = 0; // is best position
+
 volatile uint32_t debug_us_2_fronts = 0;
 volatile uint32_t debug_angle_2_fronts = 0;
 // ************************************** begin of IRQ *************************
@@ -658,7 +696,7 @@ volatile uint32_t debug_angle_2_fronts = 0;
 __RAM_FUNC void CCU80_0_IRQHandler(void)
 {
     // to debug
-
+    #define DEBUG_IRQO_TIME (1) // 1 = calculate the time spent in irq0
 
     static uint16_t ui16_prev_hall_ticks = 0;
     static uint8_t ui8_prev_hall_pattern = 0;
@@ -680,11 +718,12 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // i.e. computed in the previous ISR0. So the phase to exclude in ISR1 is the one flagged by the previous ISR0.
     ui8_adc_phase_excluded = ui8_adc_phase_excluded_next;
 
+    #if (DEBUG_IRQO_TIME == (1))
     // get now timestamp
-    uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
+    uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) ); // in usec because timer runs at 1 Mhz
     
     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
-
+    #endif
     //uint16_t curr_ticks = (uint16_t)(XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW));
     //uint8_t curr_pattern = ui8_curr_hall_pattern;
     //hall_sample_t hs_local = hall_irq_sample;     // lecture atomique
@@ -759,10 +798,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // ---- publication angle FOC/SVM ----
     ui16_angle_no_ref_no_lead_q8_8 = pll_get_angle_q8_8();
     ui16_angle_no_lead_q8_8 = ui16_angle_no_ref_no_lead_q8_8 + ((uint16_t)hall_reference_angle<<8);
-    // Angle for Park (Id/Iq) in ISR1: rotor angle (without lead) at the ADC sampling instant.
-    // ISR0 runs at the valley and the ADC samples at the peak = half a PWM period later (the PLL angle is computed a few us after the valley),
-    // so add about half a PWM step. Check with a test at 2 speeds: the best cordic_offset should not depend on speed.
-    ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8 + pll_get_half_step_q8_8();
+    // Angle for Park (Id/Iq) in ISR1: rotor angle (without lead) at the ADC sampling instant (PWM mid point = half a PWM period after ISR0).
+    // The PLL angle already looks ahead by about half a PWM period on average, so the default compensation is 0 (see i16_park_comp_x16).
+    // pll.ui32_pll_step_q8_24 >> 16 = one PWM angle step in Q8.8 ; * comp / 16 = the compensation
+    ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(((int32_t)(pll.ui32_pll_step_q8_24 >> 16) * (int32_t) i16_park_comp_x16) / 16);
     // add lead angle
 //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
     // here ui16_g_foc_angle_q8_8 is just based on hall velocity and a multiplicator (see systick).
@@ -818,22 +857,24 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     uint32_t ui32_cr_W = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
     PHASE_W_TIMER_HW->CR1S = ui32_cr_W;
 
-    // Flag the phase to exclude from the Clarke transform in ISR1 (see ADC_EXCLUDE_HIGHEST_CR)
-    uint8_t ui8_excluded = 1;
-    uint32_t ui32_cr_sel = ui32_cr_U;
-    #if (ADC_EXCLUDE_HIGHEST_CR == 1)
-    if (ui32_cr_V > ui32_cr_sel) { ui32_cr_sel = ui32_cr_V; ui8_excluded = 2; }
-    if (ui32_cr_W > ui32_cr_sel) { ui8_excluded = 3; }
-    #else
-    if (ui32_cr_V < ui32_cr_sel) { ui32_cr_sel = ui32_cr_V; ui8_excluded = 2; }
-    if (ui32_cr_W < ui32_cr_sel) { ui8_excluded = 3; }
-    #endif
+    // Flag the phase to exclude from the Clarke transform in ISR1 (see ui8_adc_exclude_rank): 1 = U, 2 = V, 3 = W
+    uint8_t ui8_imax = 1; // index of the phase with the highest CR
+    uint8_t ui8_imin = 1; // index of the phase with the lowest CR
+    uint32_t ui32_cmax = ui32_cr_U;
+    uint32_t ui32_cmin = ui32_cr_U;
+    if (ui32_cr_V > ui32_cmax) { ui32_cmax = ui32_cr_V; ui8_imax = 2; }
+    if (ui32_cr_W > ui32_cmax) { ui32_cmax = ui32_cr_W; ui8_imax = 3; }
+    if (ui32_cr_V < ui32_cmin) { ui32_cmin = ui32_cr_V; ui8_imin = 2; }
+    if (ui32_cr_W < ui32_cmin) { ui32_cmin = ui32_cr_W; ui8_imin = 3; }
+    uint8_t ui8_excluded = ui8_imax;                              // rank 0 (default): highest CR
+    if (ui8_adc_exclude_rank == 1) ui8_excluded = ui8_imin;       // rank 1: lowest CR
+    else if (ui8_adc_exclude_rank == 2) ui8_excluded = 6 - ui8_imax - ui8_imin; // rank 2: middle CR (1+2+3 = 6)
+    if (ui8_excluded > 3) ui8_excluded = 3; // only when 2 CR are equal (duty 0)
     ui8_adc_phase_excluded_next = ui8_excluded;
 
     // updload of the shadow registers of PWM timers is done in ISR1 after the mid point
     
 
-    #define DEBUG_IRQO_TIME (1) // 1 = calculate the time spent in irq0
     #if (DEBUG_IRQO_TIME == (1))
     debug_isr0_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
     if (hall_calib_state == HALL_CALIBRATED) {  // we measure only when hall are calibrated to get more realistic values
@@ -859,11 +900,12 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 
 // ************* irq handler ******************************
 #define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
+#define DEBUG_PHASE_CURRENTS (1) // 1 = update debug_Iu/Iv/Iw/Iuvw and the noise of Id/Iq (costs a few usec in irq1); set to 0 in normal use
 
 __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)
 // the time spent here is measured with DEBUG_IRQ1_TIME (irq1_min/irq1_max); it must end before the next ISR0 (end of PWM cycle)
     #if (DEBUG_IRQ1_TIME == (1))
-    uint16_t start_ticks  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // to debug max time in this ISR
+    uint16_t start_ticks  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // to debug max time in this ISR in usec (timer runs at 1MHZ)
     #endif
 
     // collect wheel and cadence ticks to further process in 1 msec irq
@@ -883,6 +925,12 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t i32_Iu = ((int32_t)I1 - (int32_t)ADC_Bias_Iu) * 8;
     int32_t i32_Iv = ((int32_t)I2 - (int32_t)ADC_Bias_Iv) * 8;
     int32_t i32_Iw = ((int32_t)I3 - (int32_t)ADC_Bias_Iw) * 8;
+
+    #if (DEBUG_PHASE_CURRENTS == (1))
+    // for debugging
+    debug_Iu = i32_Iu; debug_Iv = i32_Iv; debug_Iw = i32_Iw;
+    debug_Iuvw = i32_Iu + i32_Iv + i32_Iw;   // unités 15 bits : diviser par 8 pour des comptes
+    #endif
 
     // ---- 2) battery current (Idc) ----
     // TSDZ8: 1 ADC step (12 bits) = 0.04 A; TSDZ2 units (0.16 A per step) = ADC 12 bits >> 2 = 15 bits >> 5
@@ -952,11 +1000,29 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         i32_iq_sum += i16_iq;
         ui8_id_iq_counter--;
     }
+    
+    // for debugging
     debug_angle = (int32_t) ui16_angle_for_id_prev_q8_8 ;
     debug_raw_id = i16_id; debug_raw_iq = i16_iq; // in 15 bits
+    #if (DEBUG_PHASE_CURRENTS == (1))
+    // noise of the raw Id/Iq: IIR (1/256) on the mean and IIR (1/128) on the squared deviation (counts² x 128 to keep the small values)
+    // to compare settings (ui8_adc_exclude_rank, angle compensation, cordic_offset) at the same speed and load
+    static int32_t i32_id_mean_q8 = 0;
+    static int32_t i32_iq_mean_q8 = 0;
+    i32_id_mean_q8 += (((int32_t) i16_id * 256) - i32_id_mean_q8) >> 8;
+    i32_iq_mean_q8 += (((int32_t) i16_iq * 256) - i32_iq_mean_q8) >> 8;
+    int32_t i32_dev_id = ((int32_t) i16_id - (i32_id_mean_q8 >> 8)) >> 3; // 12 bits units
+    int32_t i32_dev_iq = ((int32_t) i16_iq - (i32_iq_mean_q8 >> 8)) >> 3;
+    int32_t i32_d2_id = i32_dev_id * i32_dev_id;
+    int32_t i32_d2_iq = i32_dev_iq * i32_dev_iq;
+    if (i32_d2_id > (1 << 23)) i32_d2_id = 1 << 23; // clamp (huge deviations only) to avoid an overflow in the * 128
+    if (i32_d2_iq > (1 << 23)) i32_d2_iq = 1 << 23;
+    debug_id_var_q7 += ((i32_d2_id * 128) - debug_id_var_q7) >> 7;
+    debug_iq_var_q7 += ((i32_d2_iq * 128) - debug_iq_var_q7) >> 7;
+    #endif
 
     #if (DEBUG_IRQ1_TIME == (1))
-    uint16_t temp1  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
+    uint16_t temp1  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // runs at 1MHz
     temp1 = temp1 - start_ticks;
     if (irq1_min > temp1) irq1_min = temp1; // store the min enlapsed time in the irq
     if (irq1_max < temp1) irq1_max = temp1; // store the max enlapsed time in the irq
@@ -1032,33 +1098,7 @@ void get_curr_hall_pattern(){  // use to initialise at power on and in motor_ena
 
 // ----------- here code used to manage pll ----------------
 // ---------------- PLL states ----------------
-typedef enum { PLL_STATE_FREE=0, PLL_STATE_SMOOTHING, PLL_STATE_FREEZE } pll_state_e;
-
-
-typedef struct {
-    uint32_t ui32_phase_acc_q8_24;
-    uint32_t ui32_phase_acc_max_q8_24;
-    uint32_t ui32_pll_step_q8_24; // step to add at each PWM (include pll correction or not depending on the case); there is a test to avoid negative value
-    uint32_t ui32_hall_step_q8_24; // step to add at each PWM based only on the speed on previous sector
-    int32_t  i32_integrator_q8_19;
-    uint32_t pwm_counter;          // compteur global PWM only for pll purpose (timeout of hall)
-    uint32_t ui32_last_hall_pwm_count;  // compteur capturé au dernier front hall
-
-    uint16_t ui16_last_hall_phase_q8_8;
-    
-    // smoothing variables
-    pll_state_e pll_state;
-    uint32_t ui32_smoothing_step_q8_24;
-    uint32_t ui32_smoothing_remaining_q8_24;
-    uint32_t ui32_catchup_remaining_q8_24;
-
-    uint8_t  hall_transition_count; // to detect we got at lest 2 transitions to calculate the speed
-} pll_state_t;
-
-// used variable (only in the 3 pll functions)
-pll_state_t pll;
-/* ---------------- Volatile / ISR shared ---------------- */
-uint16_t g_pll_phase_q8_8 = 0; // is best position
+// (the PLL states, the structure 'pll' and g_pll_phase_q8_8 are defined before ISR0 because ISR0 reads the PLL step)
 
 
 
@@ -1393,7 +1433,6 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
 
 /* ---------------- Accessors ---------------- */
 inline uint16_t pll_get_angle_q8_8(void) { return g_pll_phase_q8_8; }
-uint16_t pll_get_half_step_q8_8(void) { return (uint16_t)(pll.ui32_pll_step_q8_24 >> 17); } // >>16 = one PWM step in Q8.8, >>17 = half a step
 
 //  rpm 	erps	us/rotation	us/transition	step_q8_24  velocity_q8_8X1024  PWM/transition
 //  100	   7	     150000	        25000	   1507006           447               475,0

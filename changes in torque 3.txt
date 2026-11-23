@@ -1,3 +1,32 @@
+To do to test this branch
+- reduce the limits of lead angle corrections (to reduce risk)
+- vérifier que la somme de Iu,Iv,Iw = 0 (ou presque)
+- vérifie que les bias de IU, Iv, Iw sont stables (im semble qu'il faille 6 sec pour se stabiliser)
+- déterminer le ratio de conversion de ADC vers current pour Iu,Iv,Iw selon la méthode expliquée par claude ci-dessous
+- adapter les paramètres liés à la sécurité en fonction du ratio ci-avant
+- activer certains debug pour mesurer le temps passé dans ISR0 et ISR1; les désactiver ensuite
+- activer le define qui permet de tester le moteur en pédalant mais sans devoir avoir un couple sur les pédales
+
+--- in motor.c
+#define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
+
+--- in main.h
+// default parameters for easy testing;  can be changed with uc_probe
+// in TESTING_MODE, motor is driven only by a fixed duty cycle (target) but can't exceed a given current
+//      when current is not reached, motor runs at max speed (for this duty cycle)
+//      the only way to stop it is using the brake.
+#define DEFAULT_TEST_MODE_FLAG        NORMAL_RUNNING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
+
+// pas sur que ce paramètre doive être activé pour seulement lire certaines données (peut être pour utiliser la fonction scope)
+#define uCPROBE_GUI_OSCILLOSCOPE MY_DISABLED //MY_DISABLED // MY_ENABLED
+
+--- in systick
+réduire la correction à 0
+#define MAX_LEAD_CORR_DEGREE  (7)          // correction range ±7° (was ±4°, originally ±10°)
+
+
+
+--------------  rs à la première question consistant à vérifier motor et systick
 torque is created from tsdz8_torque_2
 
 It is based on issues detected by claude ia when I provided the files from torque_2.
@@ -289,3 +318,97 @@ Sous cette hypothèse :
 
 La mesure par la formule du message précédent (|I| en comptes, duty et Idc en ampères, à basse vitesse sous charge) reste le moyen de trancher. Voulez-vous que j'ajoute `PHASE_ADC_COUNTS_PER_AMP` dans `main.h` et que j'exprime les seuils en ampères ?
 
+
+
+
+
+================= recommandations clause sur les tests à firmware
+Je vérifie d'abord les noms exacts des variables et des macros à citer dans la procédure.
+
+Procédez par étapes, avec un seul changement à la fois. Si un critère échoue, on s'arrête et on corrige avant de passer à la suite. Les noms de variables et de macros ci-dessous sont ceux de la version 3.
+
+## Étape 0 : préparation et sécurité
+- Faites un commit/tag de votre version actuelle « qui marche » et gardez son binaire prêt à être reflashé.
+- Pour les essais : vélo sur béquille, roue arrière libre, alimentation limitée en courant ou batterie fusiblée, aucune personne près de la roue ni des pédales.
+- Réglez la limite de courant batterie très bas (5 à 8 A) pour les premiers essais. Tant que le ratio ADC/ampère des phases est inconnu, la protection de crête phase n'est pas fiable : seules `IDC_FAST` (≈ 39 A) et cette limite vous protègent.
+- Vérifiez dans `main.h:388-389` que `DISABLE_PHASE_CURRENT_PEAK_PROTECTION` et `DISABLE_IDC_FAST_PROTECTION` restent commentées.
+- **Désactivez la correction automatique** en mettant `MAX_LEAD_CORR_DEGREE` à 0 (`systick.c:363`) tant que les étapes 1 à 5 ne sont pas validées.
+- Variables à surveiller dans ucProbe : `ui8_motor_enabled`, `fault_phase_current_peak`, `fault_idc_fast`, `ui32_Imag2_filt`, `ui8_adc_phase_excluded`, `ADC_Bias_Iu/Iv/Iw`, `irq1_min/irq1_max`, `debug_angle`, `debug_raw_id/iq`, `debug_id/iq`, `ui16_lead_corr_q8_8`, `ui16_lead_base_total_q8_8`, `cordic_offset`, `ui16_g_duty_cycle`.
+
+## Étape 1 : à l'arrêt, sans rotation
+1. **Démarrage.** Après quelques secondes, les flags de défaut doivent rester à `false` (on vérifie en particulier le délai `PROTECTION_START_DELAY_MS`). Si ce n'est pas le cas, arrêtez-vous.
+2. **Biais ADC.** Moteur désactivé plus de 10 s : `ADC_Bias_Iu/Iv/Iw` doivent se stabiliser près de 2048, avec des variations de quelques comptes. Un biais très éloigné de 2048 (plus de ~100 comptes) indique un problème matériel.
+3. **Somme des trois phases.** Ajoutez temporairement dans ISR1, après les trois lignes `i32_Iu/Iv/Iw` :
+   ```c
+   debug_Iu = i32_Iu; debug_Iv = i32_Iv; debug_Iw = i32_Iw;
+   debug_Iuvw = i32_Iu + i32_Iv + i32_Iw;   // unités 15 bits : diviser par 8 pour des comptes
+   ```
+   À courant nul, après convergence du biais : moyenne de la somme inférieure à ~3 comptes, et bruit de quelques comptes. Si la moyenne dépasse ~5 comptes, voyez les causes citées plus haut (biais pas convergé, dérive).
+4. **Temps d'ISR1.** Relevez `irq1_max`, à comparer à votre ancienne version : il doit baisser. Le temps total ISR0 + ISR1 doit rester sous 52 µs.
+
+## Étape 2 : première rotation, sans correction automatique, à vide
+- **Contrôler :** le PLL démarre normalement, pas de bruit ni de vibration inhabituels, le courant à vide à vitesse donnée est comparable à votre ancienne version, `ui16_motor_speed_erps` retombe bien à 0 à l'arrêt, et le moteur se désactive correctement.
+- **Adapter :** rien pour l'instant.
+
+## Étape 3 : l'angle de Park et `cordic_offset`
+1. **Contrôle de cohérence.** À vitesse stable et sous charge, √(Id² + Iq²) doit être égal à |I| = √(α² + β²), quel que soit `cordic_offset`. Un écart indique un problème de Park ou d'échelle.
+2. **Plus d'oscillation.** `debug_raw_id` et `debug_raw_iq` doivent être quasi constants à vitesse stable (avant, ils oscillaient à la fréquence électrique).
+3. **Réglage de `cordic_offset`.** Faites varier la valeur par pas de 8 à vitesse et couple constants. Le bon réglage correspond à Iq > 0 et à Id minimal pour un lead optimal (qui minimise Idc à couple constant). Notez-le pour deux vitesses (par exemple 150 et 350 erps) : un décalage entre les deux indique un retard résiduel à compenser (voir plus bas).
+4. `debug_permutation` n'est plus utilisé dans la version 3 (permutation 0 figée) : tester une autre permutation demande de modifier le code.
+
+## Étape 4 : sélection des phases et reconstruction
+- **Contrôler :** quand la phase exclue change (`ui8_adc_phase_excluded`), le courant ne doit pas faire de saut visible.
+- **Test sans oscilloscope.** Calculez, pour la phase exclue, r = I_mesurée − (−(somme des deux autres)). À faible duty, r doit rester proche de 0. À fort duty, si r grandit **pour la phase flaguée**, l'hypothèse « phase à CR maximal = la moins fiable » est confirmée. Si elle grandit plutôt pour une autre, passez `ADC_EXCLUDE_HIGHEST_CR` à 0 (`motor.c:267`).
+- Confirmez à l'oscilloscope avec une mesure sur un shunt si vous pouvez.
+
+## Étape 5 : ratio ADC/ampère des phases
+- Mesurez à basse vitesse et sous charge (Id ≈ 0, cosφ ≈ 1) : comptes/A ≈ |I|_comptes × 0,825 × (duty/256) / Idc_A, sur plusieurs points. L'incertitude est de 10 à 15 %.
+- **Adapter :** exprimez ensuite `CURRENT_PEAK_TRIP` en ampères d'après les limites réelles (moteur 23 A de pointe, MOSFET), et recalibrez `PHASE_PEAK_ADC_NOMINAL`.
+
+## Étape 6 : réactivation progressive de la correction de lead
+- Mettez `MAX_LEAD_CORR_DEGREE` à 2, puis 3, puis 7, une étape à la fois.
+- **Contrôler :** `ui16_lead_corr_q8_8` doit se stabiliser sur une valeur variable avec la charge, sans se coller à ±MAX, y compris vers 3000 rpm (200 erps), où l'ancien défaut collait la correction à +7°. Comparez Idc à vitesse et charge constantes, avec et sans correction : le courant doit baisser ou rester égal.
+- Si la correction oscille, ou se coller à la limite : retour à 0 et examen de `cordic_offset` (étape 3).
+
+## Étape 7 : protections
+- **Tester le déclenchement.** À courant faible, abaissez temporairement `CURRENT_PEAK_TRIP_COUNTS` à une valeur basse (par exemple 150 comptes) : le flag doit se lever, le PWM s'arrêter proprement, le moteur rester coupé jusqu'à la remise sous tension. Remettez ensuite la valeur réelle.
+- **RMS.** Abaissez de même `CURRENT_RMS_WARN2` : le duty doit baisser sans oscillation, puis la montée reste bloquée un temps (`RAMP_UP_DELAY`).
+- **`IDC_SLOW_WARN`** (corrigé) : vérifiez qu'il se déclenche à la bonne valeur.
+
+## Étape 8 : route, progressivement
+Assistance faible, terrain plat, courte distance. Puis côtes, puis vitesses élevées. Comparez consommation et température à votre ancienne version sur le même parcours. Journalisez avec RTT (vous avez `RTT_LOG`) plutôt qu'avec ucProbe, trop lent pour des grandeurs à 19 kHz.
+
+## Ce que je peux ajouter pour faciliter les essais
+Une variable ucProbe pour activer ou couper la correction automatique sans recompiler, un décalage de lead manuel (pour balayer le lead à l'étape 3), et le calcul de r pour l'étape 4. Voulez-vous que je prépare cela ?
+
+
+------------- commentaires sur l'utilisation de V4 (qui inclus des modifs pour faciliter les tests)
+Je commence par comparer vos fichiers à ma version 3 pour repérer vos modifications, puis je les relis pour détecter une éventuelle erreur.
+
+Vos modifications ne posent pas de problème jusqu'ici. Je relis la partie `update_lead_angle` pour y insérer les variables de test, et je vérifie l'équilibre des accolades et des `#if`.
+
+J'ai relu vos modifications par rapport à ma version 3 et je n'y trouve aucune erreur. Voici ensuite `correctifs_test_v4.patch` (à appliquer sur **vos** fichiers `motor_1.c` et `systick_1.c`), avec les fichiers complets `motor.c` et `systick.c`. Je n'ai pas modifié les headers, donc gardez les vôtres. Le patch se rejoue exactement sur vos fichiers. J'ai compilé les extraits modifiés avec des stubs, sans erreur, mais pas le projet complet.
+
+## Vos modifications : aucune erreur
+- `systick_1.c`, `motor_1.h` et `systick_1.h` sont identiques à ma v3. Seul `motor_1.c` diffère.
+- Le `#define DEBUG_IRQO_TIME` est déplacé au début d'ISR0 et la lecture de `ui16_curr_ISR0_ticks` est encadrée par `#if`. C'est correct : cette variable n'est utilisée que sous ce `#if`, donc avec la valeur 0 il n'y aura ni variable manquante ni avertissement. Le nom contient la lettre « O » (`IRQO`) alors qu'ISR1 a un « 1 », mais c'est cohérent dans tout le fichier.
+- Les écritures `debug_Iu/Iv/Iw/Iuvw` dans ISR1 compilent (les variables sont bien définies), et accolades, parenthèses et `#if/#endif` sont équilibrés dans les deux fichiers.
+
+## Ajouts pour les essais
+
+**Dans `systick.c`**
+- `ui8_lead_corr_enable` : à 0, la correction automatique est forcée à 0 sans recompiler. En remettant 1, elle repart de 0.
+- `i16_lead_manual_offset_x10` : décalage manuel du lead en dixièmes de degré (positif ou négatif), ajouté au total avant le plafond. À garder à 0 en usage normal.
+
+**Dans `motor.c`**
+- `ui8_adc_exclude_rank` : choisit à chaud la phase exclue du Clarke (0 = CR le plus haut, par défaut ; 1 = CR le plus bas ; 2 = CR médian). Pour trancher l'hypothèse de l'étape 4, relevez les nouvelles variables `debug_id_var_q7` et `debug_iq_var_q7` à fort duty pour les trois valeurs. Divisez-les par 128 pour obtenir une variance en comptes² (σ² du bruit de la valeur brute d'Id/Iq). Le rang qui donne le bruit le plus faible est le bon, et on pourra ensuite revenir à un choix fixe plus simple.
+- `DEBUG_PHASE_CURRENTS` (mis à 1 par défaut) encadre vos lignes de debug et le calcul de bruit. À mettre à 0 en usage normal : ce calcul coûte quelques microsecondes dans ISR1.
+
+## Une erreur trouvée et corrigée pendant mes tests
+Mon estimateur de bruit renvoyait 0 au lieu de ~9 pour un σ de 3 comptes, à cause d'une perte par troncature de l'IIR. Je l'ai refait avec des bits fractionnaires et un plafond contre les débordements, puis testé avec des bruits de 1 à 8 comptes (résultats cohérents, ±10 %). J'ai aussi remplacé les décalages à gauche de valeurs négatives par des multiplications. Les 600 000 cas de test du choix de rang (les trois modes, y compris trois CR égaux à duty 0) sont corrects.
+
+## Remarques
+- La variance mesurée vient du bruit de la valeur brute (IIR de 1/256 sur la moyenne) : elle ne voit que ce qui varie vite. Une oscillation électrique résiduelle liée à un mauvais angle de Park y apparaît aussi, ce qui est voulu pour comparer les réglages à vitesse et charge identiques.
+- `debug_permutation` n'est plus utilisé depuis la v3.
+
+Quand vous aurez les mesures de l'étape 4 (rang gagnant, bruit en fonction du `cordic_offset`), envoyez-les-moi : je pourrai figer le choix et simplifier le code.

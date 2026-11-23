@@ -423,6 +423,10 @@ static int32_t  lead_corr_q8_8 = 0;
 static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
 uint16_t ui16_lead_total_q8_8 = 0;
 
+// ---- test aids (change them with ucProbe) ----
+volatile uint8_t ui8_lead_corr_enable = 1;          // 0 = automatic lead correction disabled (the correction is forced to 0)
+volatile int16_t i16_lead_manual_offset_x10 = 0;    // manual lead offset in 0.1 degree, added to the total lead (to sweep the lead at steady speed); keep 0 in normal use
+
 // ---------------------------------------------------
 // Fonctions utilitaires
 // ---------------------------------------------------
@@ -548,7 +552,7 @@ void update_lead_angle(void)
     int32_t Id_effective = (abs_Id < last_deadband) ? 0 : Id_filt; // use Id_filter (or 0 when within deadband and hysteresis)
 
     // Reset du correctif si vitesse trop basse
-    if (pll_velocity_used < hall_low_speed_threshold) {
+    if ((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)) {
         lead_corr_q8_8 = 0;
     } else if (Id_effective != 0) {
         // Step adaptatif proportionnel à |Id/Iq|
@@ -583,8 +587,9 @@ void update_lead_angle(void)
         fw_lead_offset_q8_8 = 0;
     }
 
-    // Add FW offset to total, with absolute cap (and never below 0)
+    // Add FW offset and the manual offset (test) to total, with absolute cap (and never below 0)
     i32_lead_total_q8_8 += fw_lead_offset_q8_8;
+    i32_lead_total_q8_8 += ((int32_t) i16_lead_manual_offset_x10 * 65536) / 3600; // 0.1 degree -> Q8.8 (360 degrees = 65536)
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
 }
