@@ -412,3 +412,22 @@ Mon estimateur de bruit renvoyait 0 au lieu de ~9 pour un σ de 3 comptes, à ca
 - `debug_permutation` n'est plus utilisé depuis la v3.
 
 Quand vous aurez les mesures de l'étape 4 (rang gagnant, bruit en fonction du `cordic_offset`), envoyez-les-moi : je pourrai figer le choix et simplifier le code.
+
+
+
+----------------------
+a faire :
+- commenter la ligne uint8_t lead_angle_multiplicator = 64; dans systick.C (plus utilisé)
+- commenter 2 lignes dans motor.c après debug
+// for debug
+        debug_us_2_fronts = ui16_us_between_2_hall_fronts;
+        debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
+- commenter 1 ligne dans systick après debug
+   debug_duty_limit_active_cnt++;
+- dans systick remettre MAX_LEAD_CORR_DEGREE à 7 (ou 10) après debug
+
+- envisager de changer ISR0 pour utiliser une table pour détecter lequel des 3 courants de phase peut être négligé dans park transform (cela améliore peut être la performance)
+- rechercher "to restore" pour rétablir les valeurs normales après testing
+- retirer toute référence (ou commenter) à i16_lead_manual_offset_x10
+- retirer les références à ui8_adc_exclude_rank 
+- retirer DEBUG_PHASE_CURRENTS ou le mettre à 0 pour éviter des calculs devenus inutiles dans ISR1

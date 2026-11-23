@@ -360,7 +360,7 @@ void SysTick_Handler(void) {
 
 #define LEAD_STEP_MIN_DEGREE  (0.01)       // finer steps near optimum (was 0.02)
 #define LEAD_STEP_MAX_DEGREE  (0.08)       // reduced slew rate: 16°/s vs 70°/s (was 0.35)
-#define MAX_LEAD_CORR_DEGREE  (7)          // correction range ±7° (was ±4°, originally ±10°)
+#define MAX_LEAD_CORR_DEGREE  (0)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
 
 #define LOW_SPEED_RPM        (200)       // below this speed, lead angle is set on 0
 #define SPEED_FILTER_A_Q15   (30000)  // coeff IIR vitesse (α≈0.9)
@@ -424,7 +424,8 @@ static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
 uint16_t ui16_lead_total_q8_8 = 0;
 
 // ---- test aids (change them with ucProbe) ----
-volatile uint8_t ui8_lead_corr_enable = 1;          // 0 = automatic lead correction disabled (the correction is forced to 0)
+// to restore after debug to 1 to enable lead automatic correction
+volatile uint8_t ui8_lead_corr_enable = 0;          // 0 = automatic lead correction disabled (the correction is forced to 0)
 volatile int16_t i16_lead_manual_offset_x10 = 0;    // manual lead offset in 0.1 degree, added to the total lead (to sweep the lead at steady speed); keep 0 in normal use
 
 // ---------------------------------------------------

@@ -36,6 +36,7 @@
                                         // set to 1 only if you want to give priority to
                                          // the parameters defined in config_tsdz8.h and used for compilation
                                          // this can be convenient for testing/debugging
+                                         // this parameter is not used for 860C display
 
 #define WHEEL_SPEED_SIMULATE  (0)   // 0 = do not simulate; when >0 =  fixed simulated speed in km/h 
 
@@ -43,11 +44,12 @@
 // in TESTING_MODE, motor is driven only by a fixed duty cycle (target) but can't exceed a given current
 //      when current is not reached, motor runs at max speed (for this duty cycle)
 //      the only way to stop it is using the brake.
-#define DEFAULT_TEST_MODE_FLAG        NORMAL_RUNNING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
+// to restore : to NORMAL_RUNNING_MODE
+#define DEFAULT_TEST_MODE_FLAG        TESTING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
 
 // parameters that can be adapted when in testing mode
-#define DEFAULT_BATTERY_CURRENT_TARGET_TESTING_A   2 // in Amp ; value set for safety when testing
-#define DEFAULT_DUTY_CYCLE_TARTGET_TESTING          150      // max 255 ; can be changed in uc_probe
+#define DEFAULT_BATTERY_CURRENT_TARGET_TESTING_A   0 // in Amp ; value set for safety when testing; 0 avoid taht motor run immediately, can be changed in uc_probe with ui8_battery_current_target_testing
+#define DEFAULT_DUTY_CYCLE_TARTGET_TESTING          60      // max 255 ; can be changed in uc_probe
 #define DEFAULT_RAMP_UP_INVERSE_TESTING     194     // min = 24(=100% accel), default= 194 (=0% accel)
 #define DEFAULT_RAMP_DOWN_INVERSE_TESTING   73     // min = 9 (=100%decel), default = 73 (=0% decel)
 
@@ -280,7 +282,8 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // adc current (38 = 6A, 50 = 8A, 112 = 18A, 124 = 20A , 136 = 22A, 143 = 23A, 187 = 30A)
 #define ADC_10_BIT_BATTERY_EXTRACURRENT				50  //  8 amps
-#define ADC_10_BIT_BATTERY_CURRENT_MAX				143	// 23 amps // 1 = 0.16 Amp
+// to restore to 143
+#define ADC_10_BIT_BATTERY_CURRENT_MAX				62	// value in ADC 143 = 23 amps // 1 = 0.16 Amp; 62= 10A
 
 #define ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX			187	// 30 amps // 1 = 0.16 Amp
 /*---------------------------------------------------------
@@ -376,7 +379,8 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define PHASE_RMS_WARN_RATIO       (1.8)       // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
 #define IMOTOR_RMS_WARN_RATIO       (1.5)      // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
 
-#define IDC_NOMINAL_AMPERE          (13.0)     // Amp
+// to restore to 13
+#define IDC_NOMINAL_AMPERE          (6.0) // it was (13.0) before testing     // Amp
 #define IDC_FAST_TRIP_RATIO         (3.0)      // disable the motor when this limit is reached (need a power off to reset); first value was 2.5
 #define IDC_SLOW_WARN_RATIO         (2.0)      // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec); first value was 1.5
 
