@@ -1,0 +1,241 @@
+Dans le 860C:
+1) L utilisateur saisit notamment 3 champs (rt_vars.ui8_weight_on_pedal, rt_vars.ui16_adc_pedal_torque_with_weight et rt_vars.ui16_adc_pedal_torque_offset).
+ le display affiche le résultat rt_vars.ui8_pedal_torque_ADC_step_calc_x100 qui varie selon le flag calibration
+
+if(rt_vars.ui8_torque_sensor_calibration_feature_enabled) {
+	rt_vars.ui8_pedal_torque_ADC_step_calc_x100 = (uint8_t)((uint16_t)(((rt_vars.ui8_weight_on_pedal * 1670)
+		/ (((rt_vars.ui16_adc_pedal_torque_with_weight - rt_vars.ui16_adc_pedal_torque_offset)
+		* ADC_TORQUE_SENSOR_RANGE_TARGET) / ui16_adc_pedal_torque_range)) + 5) / 10);
+	
+	ui8_adc_torque_calibration_offset = (uint8_t)((uint16_t)(((ADC_TORQUE_SENSOR_CALIBRATION_OFFSET
+		* ui16_adc_pedal_torque_range) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1));
+	ui8_adc_torque_middle_offset_adj = (uint8_t)((uint16_t)(((ADC_TORQUE_SENSOR_MIDDLE_OFFSET_ADJ
+		* ui16_adc_pedal_torque_range) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1));
+	rt_vars.ui8_adc_pedal_torque_offset_adj = (uint8_t)((uint16_t)(((ui_vars.ui8_adc_pedal_torque_offset_adj
+		* ui16_adc_pedal_torque_range) / ADC_TORQUE_SENSOR_RANGE_TARGET) + 1));
+  }
+  else  {
+	rt_vars.ui8_pedal_torque_ADC_step_calc_x100 = (uint8_t)((uint16_t)((rt_vars.ui8_weight_on_pedal * 1670)
+		/ (rt_vars.ui16_adc_pedal_torque_with_weight - rt_vars.ui16_adc_pedal_torque_offset) + 5) / 10);
+	
+	ui8_adc_torque_calibration_offset = ADC_TORQUE_SENSOR_CALIBRATION_OFFSET;
+	ui8_adc_torque_middle_offset_adj = ADC_TORQUE_SENSOR_MIDDLE_OFFSET_ADJ;
+	rt_vars.ui8_adc_pedal_torque_offset_adj = ui_vars.ui8_adc_pedal_torque_offset_adj;
+  }
+
+2) L utilisateur introduit le résultat rt_vars.ui8_pedal_torque_ADC_step_calc_x100 dans un des 2 champs du display.
+  -ui8_pedal_torque_per_10_bit_ADC_step_x100;
+  -ui8_pedal_torque_per_10_bit_ADC_step_adv_x100;
+
+3) 860C transmet au controleur divers données (extraits) (a noter un seul champ dans le buffer pour ADC step et adc step adv.
+
+		// torque sensor offset, range and angle adjustment
+		ui8_usart1_tx_buffer[50] = rt_vars.ui8_adc_pedal_torque_offset_adj;
+		ui8_usart1_tx_buffer[51] = rt_vars.ui8_adc_pedal_torque_range_adj;
+		ui8_usart1_tx_buffer[52] = ui8_adc_pedal_torque_angle_adj_array[rt_vars.ui8_adc_pedal_torque_angle_adj_index];
+		ui8_usart1_tx_buffer[53] = ui8_adc_torque_calibration_offset;
+		ui8_usart1_tx_buffer[54] = ui8_adc_torque_middle_offset_adj;
+				
+		// torque sensor offset set, for check the offset calibration
+		ui8_usart1_tx_buffer[76] = (uint8_t) (rt_vars.ui16_adc_pedal_torque_offset  & 0xff);
+		ui8_usart1_tx_buffer[77] = (uint8_t) (rt_vars.ui16_adc_pedal_torque_offset >> 8);
+		//ui16_adc_pedal_torque_range = (rt_vars.ui16_adc_pedal_torque_max - rt_vars.ui16_adc_pedal_torque_offset);
+		ui8_usart1_tx_buffer[78] = (uint8_t) (ui16_adc_pedal_torque_range  & 0xff);
+		ui8_usart1_tx_buffer[79] = (uint8_t) (ui16_adc_pedal_torque_range >> 8);
+		
+if(rt_vars.ui8_torque_sensor_calibration_feature_enabled) {
+    ui8_usart1_tx_buffer[83] = rt_vars.ui8_pedal_torque_per_10_bit_ADC_step_adv_x100;
+}
+else {
+    ui8_usart1_tx_buffer[83] = rt_vars.ui8_pedal_torque_per_10_bit_ADC_step_x100;
+}
+
+4) le controleur recoit du display des données et les mémorise avec ce code (extraits)
+	// Torque ADC offset adjustment (0 / 34)
+    ui8_adc_pedal_torque_offset_adj = ui8_rx_buffer[50];
+		
+    // Torque ADC range adjustment (0 / 40)
+    ui8_adc_pedal_torque_range_adj = ui8_rx_buffer[51];
+    
+    // Torque ADC angle adjustment (0 / 40)
+    ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52];
+    
+    // Parameters for torque ADC offset adjustment
+    ui8_adc_torque_calibration_offset = ui8_rx_buffer[53];
+    ui8_adc_torque_middle_offset_adj = ui8_rx_buffer[54];
+    
+    // Torque ADC delta adjustment
+    ui8_adc_pedal_torque_delta_adj = (ui8_adc_torque_middle_offset_adj * 2) - ui8_adc_torque_calibration_offset - ui8_adc_pedal_torque_offset_adj;
+
+// pedal torque adc offset min, max, for check calibration
+ui16_adc_pedal_torque_offset_set = (((uint16_t) ui8_rx_buffer[77]) << 8) + ((uint16_t) ui8_rx_buffer[76]);
+ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+
+// pedal torque range (Right ADC8 - Right ADC1, weight=max)
+ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
+ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range; //  / 2 * 100
+
+// pedal torque range target max
+ui16_adc_pedal_torque_range_target_max = (ADC_TORQUE_SENSOR_RANGE_TARGET_MIN
+    * (100 + ui8_adc_pedal_torque_range_adj)) / 100;
+
+    ui8_pedal_torque_per_10_bit_ADC_step_x100 = ui8_rx_buffer[83];
+
+
+5) En power assist mode, le controleur calcule la puissance à fournir et donc le courant target avec ce code
+		// calculate torque on pedals + torque startup boost
+		uint32_t ui32_pedal_torque_x100 = (uint32_t)(ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100);
+	
+		// calculate power assist by multiplying human power with the power assist multiplier
+		uint32_t ui32_power_assist_x100 = (((uint32_t)(ui8_pedal_cadence_RPM * ui8_power_assist_multiplier_x50))
+            * ui32_pedal_torque_x100) >> 9; // see note below
+
+		/*------------------------------------------------------------------------
+
+		NOTE: regarding the human power calculation
+
+		(1) Formula: pedal power = torque * rotations per second * 2 * pi
+		(2) Formula: pedal power = torque * rotations per minute * 2 * pi / 60
+		(3) Formula: pedal power = torque * rotations per minute * 0.1047
+		(4) Formula: pedal power = torque * 100 * rotations per minute * 0.001047
+		(5) Formula: pedal power = torque * 100 * rotations per minute / 955
+		(6) Formula: pedal power * 100  =  torque * 100 * rotations per minute * (100 / 955)
+		(7) Formula: assist power * 100  =  torque * 100 * rotations per minute * (100 / 955) * (ui8_power_assist_multiplier_x50 / 50)
+		(8) Formula: assist power * 100  =  torque * 100 * rotations per minute * (2 / 955) * ui8_power_assist_multiplier_x50
+		(9) Formula: assist power * 100  =  torque * 100 * rotations per minute * ui8_power_assist_multiplier_x50 / 480
+
+		------------------------------------------------------------------------*/
+
+		// calculate target current
+		uint32_t ui32_battery_current_target_x100 = (ui32_power_assist_x100 * 1000) / ui16_battery_voltage_filtered_x1000;
+	
+
+6) le code ci-avant utilise ui16_adc_pedal_torque_delta. Cette donnée est calculée en fonction de la valeur brutte donnée par le capteur dans ui16_adc_torque
+A noter que torque delta est normalisé ou non selon le flag calibration
+static void get_pedal_torque(void)
+{
+	uint16_t ui16_temp = 0;
+	
+    if (toffset_cycle_counter < TOFFSET_CYCLES) {
+        uint16_t ui16_tmp = ui16_adc_torque;
+        ui16_adc_pedal_torque_offset_init = filter(ui16_tmp, ui16_adc_pedal_torque_offset_init, 2);
+        toffset_cycle_counter++;
+		
+		// check the offset calibration
+		if ((toffset_cycle_counter == TOFFSET_CYCLES)&&(ui8_torque_sensor_calibration_enabled)) {
+			if ((ui16_adc_pedal_torque_offset_init > ui16_adc_pedal_torque_offset_min)&& 
+			  (ui16_adc_pedal_torque_offset_init < ui16_adc_pedal_torque_offset_max)) {
+				ui8_adc_pedal_torque_offset_error = 0;
+			}
+			else {
+				ui8_adc_pedal_torque_offset_error = 1;
+			}
+		}
+		
+        ui16_adc_pedal_torque = ui16_adc_pedal_torque_offset_init; //150
+		ui16_adc_pedal_torque_offset_cal = ui16_adc_pedal_torque_offset_init + ui8_adc_torque_calibration_offset; // 150 + 0 (par defaut)
+	}
+	else {
+		// torque sensor offset adjustment
+		ui16_adc_pedal_torque_offset = ui16_adc_pedal_torque_offset_cal; // 150 + ?
+		if (ui8_pedal_cadence_RPM) {
+			ui16_adc_pedal_torque_offset -= ui8_adc_torque_middle_offset_adj;
+			ui16_adc_pedal_torque_offset += ui8_adc_pedal_torque_offset_adj;
+		}
+		
+		if ((ui8_coaster_brake_enabled)&&(ui16_adc_pedal_torque_offset > ui8_coaster_brake_torque_threshold)) {
+			//ui16_adc_coaster_brake_threshold = ui16_adc_pedal_torque_offset - ui8_coaster_brake_torque_threshold;
+			ui16_adc_coaster_brake_threshold = ui16_adc_pedal_torque_offset_cal - ui8_coaster_brake_torque_threshold;
+		}
+		else {
+			ui16_adc_coaster_brake_threshold = 0;
+		}
+		
+        // get adc pedal torque
+        ui16_adc_pedal_torque = ui16_adc_torque;
+    }
+	
+    // calculate the delta value from calibration
+    if (ui16_adc_pedal_torque > ui16_adc_pedal_torque_offset) {  // ADC value
+		// adc pedal torque delta remapping
+		if (ui8_torque_sensor_calibration_enabled) {
+			// adc pedal torque delta adjustment
+			ui16_temp = ui16_adc_pedal_torque - ui16_adc_pedal_torque_offset_init;
+			ui16_adc_pedal_torque_delta = ui16_adc_pedal_torque - ui16_adc_pedal_torque_offset
+				- ((ui8_adc_pedal_torque_delta_adj	* ui16_temp) / ADC_TORQUE_SENSOR_RANGE_TARGET);
+		
+			// adc pedal torque range adjusment
+			ui16_temp = (ui16_adc_pedal_torque_delta * ui16_adc_pedal_torque_range_ingrease_x100) / 10;
+			ui16_adc_pedal_torque_delta = (((ui16_temp
+				* ((ui16_temp / ADC_TORQUE_SENSOR_ANGLE_COEFF + ADC_TORQUE_SENSOR_ANGLE_COEFF_X10) / ADC_TORQUE_SENSOR_ANGLE_COEFF)) / 50) // 100
+				* (100 + ui8_adc_pedal_torque_range_adj)) / 200; // 100
+			
+			// adc pedal torque angle adjusment
+			if (ui16_adc_pedal_torque_delta < ui16_adc_pedal_torque_range_target_max) {
+				ui16_temp = (ui16_adc_pedal_torque_delta * ui16_adc_pedal_torque_range_target_max)
+					/ (ui16_adc_pedal_torque_range_target_max - (((ui16_adc_pedal_torque_range_target_max - ui16_adc_pedal_torque_delta) * 10)
+					/ ui8_adc_pedal_torque_angle_adj));
+				
+				ui16_adc_pedal_torque_delta = ui16_temp;
+			}
+		}
+		else {  // calibration non enabled
+			ui16_adc_pedal_torque_delta = ui16_adc_pedal_torque - ui16_adc_pedal_torque_offset;
+		}
+		ui16_adc_pedal_torque_delta = (ui16_adc_pedal_torque_delta + ui16_adc_pedal_torque_delta_temp) >> 1; // filtering
+	}
+	else {
+		ui16_adc_pedal_torque_delta = 0;
+    }
+	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
+
+    ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_delta;
+	
+
+7) le controleur transmet au display ui16_adc_pedal_torque_delta et ui16_adc_pedal_torque_delta_no_boost
+A noter que ui16_adc_pedal_torque_delta_no_boost (du controleur) sert au display à calculer/afficher le human power.
+Le ui16_adc_pedal_torque_delta sert au controleur à calculer l assistance (majoration éventuelle au démarrage)
+
+// pedal torque delta no boost
+ui8_tx_buffer[12] = (uint8_t) (ui16_adc_pedal_torque_delta_no_boost & 0xff);
+ui8_tx_buffer[13] = (uint8_t) (ui16_adc_pedal_torque_delta_no_boost >> 8);
+// pedal torque delta boost
+ui8_tx_buffer[24] = (uint8_t) (ui16_adc_pedal_torque_delta & 0xff);
+ui8_tx_buffer[25] = (uint8_t) (ui16_adc_pedal_torque_delta >> 8);
+
+8) le 860C récupère les données du controleur
+Donc c'est ui16_adc_pedal_torque_delta_no_boost (du controleur) qui sert au calcul de la puissance.
+rt_vars.ui16_adc_pedal_torque_delta = ((uint16_t) p_rx_buffer[12]) | ((uint16_t) p_rx_buffer[13] << 8);
+if(rt_vars.ui8_torque_sensor_calibration_feature_enabled) {
+    rt_vars.ui16_pedal_power_x10 = (rt_vars.ui16_adc_pedal_torque_delta * ui8_pedal_torque_ADC_step_adv_calc_x100 * rt_vars.ui8_pedal_cadence) / 96;
+}
+else {
+    rt_vars.ui16_pedal_power_x10 = (rt_vars.ui16_adc_pedal_torque_delta * rt_vars.ui8_pedal_torque_per_10_bit_ADC_step_x100 * rt_vars.ui8_pedal_cadence) / 96;
+}
+
+rt_vars.ui16_adc_pedal_torque_delta_boost = ((uint16_t) p_rx_buffer[24]) | ((uint16_t) p_rx_buffer[25] << 8);
+            
+9) le 860C affiche le human puissance 
+
+rt_vars.ui16_pedal_power_x10 est utilisé pour calculé rt_vars.ui16_pedal_power_filtered avec 
+void rt_low_pass_filter_pedal_power(void) {
+	static uint32_t ui32_pedal_power_accumulated = 0;
+
+	// low pass filter
+	ui32_pedal_power_accumulated -= ui32_pedal_power_accumulated
+			>> PEDAL_POWER_FILTER_COEFFICIENT;
+	ui32_pedal_power_accumulated += (uint32_t) rt_vars.ui16_pedal_power_x10
+			/ 10;
+	rt_vars.ui16_pedal_power_filtered =
+			((uint32_t) (ui32_pedal_power_accumulated
+					>> PEDAL_POWER_FILTER_COEFFICIENT));
+}
+
+et puis pour l affichage avec
+ui_vars.ui16_pedal_power = rt_vars.ui16_pedal_power_filtered;
+
+C'est finalement ui_vars.ui16_pedal_power qui est affiché.
+
+
+
