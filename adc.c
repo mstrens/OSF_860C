@@ -16,7 +16,7 @@
 //                   g0 is channel 0 and then channel 1 and 7;
 //                            results go respectively in result reg 0 , 1 , 7 (of group 0)
 // even if conversions occur in sequence, goup 1 and 0 perform a sample at the same time.
-// sampling can be as short as 31 nsec (1 clock at 32Mhz) but we used a set up of 3 so 4*31 nsec per sample (changed to 7 for a test)
+// sampling can be as short as 31 nsec (1 clock at 32Mhz) but we used a set up of 3 so 3*31 nsec per sample
 // Alias feature is used; it means that e.g. g1 channel 0 can be connected to différent pins (to measure IU, IV or IW)
 // The values named I1, I2, I3, I4 correspond to the sequence
 // even if alias allow to connect different pin to Channel 0 and 1, the results go in the specified result register so always in reg 0 and 1
@@ -69,16 +69,16 @@ XMC_VADC_GROUP_CONFIG_t VADC_grp0_init =
   },
   .class0 =
   {
-    .sample_time_std_conv            = 7U,                /*The Sample time is (4*tadci)*/
+    .sample_time_std_conv            = 3U,                /*The Sample time is (4*tadci)*/
     .conversion_mode_standard        = XMC_VADC_CONVMODE_12BIT,     /* 12bit conversion Selected*/
-    .sampling_phase_emux_channel     = (uint32_t) 7U,                /*The Sample time is (2*tadci)*/
+    .sampling_phase_emux_channel     = (uint32_t) 3U,                /*The Sample time is (2*tadci)*/
     .conversion_mode_emux            = XMC_VADC_CONVMODE_12BIT      /* 12bit conversion Selected*/
   },  /* !<ICLASS-0 */
   .class1 =
   {
-    .sample_time_std_conv             = 7U,               /*The Sample time is (4*tadci)*/
+    .sample_time_std_conv             = 3U,               /*The Sample time is (4*tadci)*/
     .conversion_mode_standard        = XMC_VADC_CONVMODE_12BIT,     /* 12bit conversion Selected*/
-    .sampling_phase_emux_channel     = (uint32_t) 7U,                /*The Sample time is (2*tadci)*/
+    .sampling_phase_emux_channel     = (uint32_t) 3U,                /*The Sample time is (2*tadci)*/
     .conversion_mode_emux            = XMC_VADC_CONVMODE_12BIT      /* 12bit conversion Selected*/
   }, /* !< ICLASS-1 */
   .boundary0  = 0U,  /* Lower boundary value for Normal comparison mode*/
@@ -102,16 +102,16 @@ XMC_VADC_GROUP_CONFIG_t VADC_grp1_init =
   },
   .class0 =
   {
-    .sample_time_std_conv            = 7U,                /*The Sample time is (4*tadci)*/
+    .sample_time_std_conv            = 3U,                /*The Sample time is (4*tadci)*/
     .conversion_mode_standard        = XMC_VADC_CONVMODE_12BIT,     /* 12bit conversion Selected*/
-    .sampling_phase_emux_channel     = (uint32_t) 7U,                // Not used
+    .sampling_phase_emux_channel     = (uint32_t) 3U,                // Not used
     .conversion_mode_emux            = XMC_VADC_CONVMODE_12BIT      // Not used
   },  /* !<ICLASS-0 */
   .class1 =
   {
-    .sample_time_std_conv            = 7U,                /*The Sample time is (4*tadci)*/
+    .sample_time_std_conv            = 3U,                /*The Sample time is (4*tadci)*/
     .conversion_mode_standard        = XMC_VADC_CONVMODE_12BIT,     /* 12bit conversion Selected*/
-    .sampling_phase_emux_channel     = (uint32_t) 7U,                // Not used
+    .sampling_phase_emux_channel     = (uint32_t) 3U,                // Not used
     .conversion_mode_emux            = XMC_VADC_CONVMODE_12BIT      // Not used
   }, /* !< ICLASS-1 */
   .boundary0  = 0U,  /* Lower boundary value for Normal comparison mode*/
