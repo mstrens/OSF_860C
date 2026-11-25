@@ -339,12 +339,16 @@ volatile int32_t debug_iq_var_q7 = 0; // same for Iq
 #define DEBUG_NOISE_CAPTURE (1) // 1 = 256-sample capture of the raw ADC results, analysed in main (2 KB of RAM, a few cycles in irq1 only while capturing); set to 0 in normal use
 #if (DEBUG_NOISE_CAPTURE == (1))
 #define CAP_LEN 256 // must stay 256 (the >> 4 and >> 20 below assume it)
-volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing in irq1, 3 = captured and analysed by main (about 0.2 s), 4 = results ready (write 1 again to repeat)
+volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing in irq1, 3 = captured and analysed by main (about 0.2 s), 4 = results ready and buffer replayed in loop in debug_rep_* (write 1 again to repeat)
 volatile int16_t debug_cap_buf[4][CAP_LEN];  // raw ADC results (12 bits): [0] = I1 (Iu), [1] = I2 (Iv), [2] = I3 (Iw), [3] = Idc; one sample per PWM period (256 samples = 13.4 ms)
 volatile int32_t debug_cap_mean_q8[4];       // mean of each channel in ADC counts x 256 (= the bias of the channel)
 volatile int32_t debug_cap_cov_x16[10];      // covariance matrix in counts² x 16, order: 11 12 13 14 22 23 24 33 34 44 (1 = I1, 2 = I2, 3 = I3, 4 = Idc); sigma = sqrt(cov_x16 / 16)
 volatile int32_t debug_cap_var_sum_x16;      // variance of I1 + I2 + I3 in counts² x 16 (if the 3 noises were independent it would be 11 + 22 + 33)
 volatile int32_t debug_cap_ac1_x16[4];       // lag-1 autocovariance of each channel (counts² x 16): about equal to the variance = slow noise, about 0 = white noise, negative = fast noise
+volatile uint8_t debug_cap_replay_div = 4;   // replay speed: one row is published every debug_cap_replay_div calls of the function called by main (about 11 msec each); 0 = no replay
+volatile uint16_t debug_rep_idx;             // replay: index of the published sample (0...255), the replay loops while debug_cap_state == 4
+volatile int16_t debug_rep_i1, debug_rep_i2, debug_rep_i3, debug_rep_i4; // replay: raw I1, I2, I3, Idc (12 bits) of the sample debug_rep_idx
+volatile uint16_t debug_rep_chk;             // replay: a row is valid when debug_rep_chk == (uint16_t)(idx + i1 + i2 + i3 + i4)
 
 // Analysis of the capture, called by main (via capture_3_phase_current_offset) at each pass while debug_cap_state == 3.
 // It is cut in small steps (CAP_STEP samples per call, about 0.1 msec, no 64 bit multiplication except one per sample) so that main is never blocked
@@ -402,6 +406,25 @@ static void debug_noise_analyze_step(void) {
             }
         }
     }
+}
+
+// Replay of the capture for a slow logger (ucProbe): when the results are ready (state 4) the samples are published one by one, in a loop.
+// The buffer does not change while the state is 4, so the loops give the same values: the holes of one loop can be filled by the next one and the duplicates removed with the index.
+static void debug_cap_replay_step(void) {
+    static uint8_t ui8_div_cnt = 0;
+    static uint16_t ui16_rep = 0;
+    uint8_t ui8_div = debug_cap_replay_div;
+    if (ui8_div == 0) return;
+    if (++ui8_div_cnt < ui8_div) return;
+    ui8_div_cnt = 0;
+    int16_t a = debug_cap_buf[0][ui16_rep];
+    int16_t b = debug_cap_buf[1][ui16_rep];
+    int16_t c = debug_cap_buf[2][ui16_rep];
+    int16_t d = debug_cap_buf[3][ui16_rep];
+    debug_rep_i1 = a; debug_rep_i2 = b; debug_rep_i3 = c; debug_rep_i4 = d;
+    debug_rep_idx = ui16_rep;
+    debug_rep_chk = (uint16_t) ((uint16_t) ui16_rep + (uint16_t) a + (uint16_t) b + (uint16_t) c + (uint16_t) d);
+    if (++ui16_rep >= CAP_LEN) ui16_rep = 0;
 }
 #endif
 int32_t volatile debug_Ialpha;
@@ -653,7 +676,7 @@ void capture_3_phase_current_offset(){  // called by main
     static uint32_t ui32_ADC_Bias_Iv = 1<<(11+ADC_BIAS_SHIFT);
     static uint32_t ui32_ADC_Bias_Iw = 1<<(11+ADC_BIAS_SHIFT);
     #if (DEBUG_NOISE_CAPTURE == (1))
-    if (debug_cap_state == 3) debug_noise_analyze_step(); else if (debug_cap_state != 4) debug_noise_analyze_reset(); // capture done in irq1: the means and covariances are computed here in small steps (not in the irq)
+    if (debug_cap_state == 3) debug_noise_analyze_step(); else if (debug_cap_state == 4) debug_cap_replay_step(); else debug_noise_analyze_reset(); // capture done in irq1: the means and covariances are computed here in small steps (not in the irq)
     #endif
     // first when motor is not running, update adc bias
     if (ui8_motor_enabled == 0) {
