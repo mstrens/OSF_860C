@@ -339,39 +339,69 @@ volatile int32_t debug_iq_var_q7 = 0; // same for Iq
 #define DEBUG_NOISE_CAPTURE (1) // 1 = 256-sample capture of the raw ADC results, analysed in main (2 KB of RAM, a few cycles in irq1 only while capturing); set to 0 in normal use
 #if (DEBUG_NOISE_CAPTURE == (1))
 #define CAP_LEN 256 // must stay 256 (the >> 4 and >> 20 below assume it)
-volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing, 3 = captured, 4 = results ready (write 1 again to repeat)
+volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing in irq1, 3 = captured and analysed by main (about 0.2 s), 4 = results ready (write 1 again to repeat)
 volatile int16_t debug_cap_buf[4][CAP_LEN];  // raw ADC results (12 bits): [0] = I1 (Iu), [1] = I2 (Iv), [2] = I3 (Iw), [3] = Idc; one sample per PWM period (256 samples = 13.4 ms)
 volatile int32_t debug_cap_mean_q8[4];       // mean of each channel in ADC counts x 256 (= the bias of the channel)
 volatile int32_t debug_cap_cov_x16[10];      // covariance matrix in counts² x 16, order: 11 12 13 14 22 23 24 33 34 44 (1 = I1, 2 = I2, 3 = I3, 4 = Idc); sigma = sqrt(cov_x16 / 16)
 volatile int32_t debug_cap_var_sum_x16;      // variance of I1 + I2 + I3 in counts² x 16 (if the 3 noises were independent it would be 11 + 22 + 33)
 volatile int32_t debug_cap_ac1_x16[4];       // lag-1 autocovariance of each channel (counts² x 16): about equal to the variance = slow noise, about 0 = white noise, negative = fast noise
 
-// called by main (via capture_3_phase_current_offset) once the capture is complete
-static void debug_noise_analyze(void) {
+// Analysis of the capture, called by main (via capture_3_phase_current_offset) at each pass while debug_cap_state == 3.
+// It is cut in small steps (CAP_STEP samples per call, about 0.1 msec, no 64 bit multiplication except one per sample) so that main is never blocked
+// and the stack usage stays tiny (all the working variables are static). At the end debug_cap_state = 4.
+#define CAP_STEP 32
+static uint8_t ui8_ana_pass = 0;      // 0 = means, 1 = covariances
+static uint16_t ui16_ana_i = 0;
+static int32_t i32_ana_sum[4];
+static int32_t i32_ana_dp[4];
+static int64_t i64_ana_cov[10];
+static int64_t i64_ana_ac[4];
+static int64_t i64_ana_vs;
+
+static void debug_noise_analyze_reset(void) { // clears a partial analysis (when a new capture is armed before the end of the previous analysis)
+    if ((ui8_ana_pass != 0) || (ui16_ana_i != 0)) {
+        ui8_ana_pass = 0; ui16_ana_i = 0; i64_ana_vs = 0;
+        for (uint8_t c = 0; c < 4; c++) { i32_ana_sum[c] = 0; i32_ana_dp[c] = 0; i64_ana_ac[c] = 0; }
+        for (uint8_t k = 0; k < 10; k++) i64_ana_cov[k] = 0;
+    }
+}
+
+static void debug_noise_analyze_step(void) {
     static const uint8_t pa[10] = {0, 0, 0, 0, 1, 1, 1, 2, 2, 3};
     static const uint8_t pb[10] = {0, 1, 2, 3, 1, 2, 3, 2, 3, 3};
-    int64_t cov[10] = {0};
-    int64_t ac[4] = {0};
-    int64_t vs = 0;
-    int32_t d[4];
-    int32_t dp[4] = {0, 0, 0, 0};
-    for (uint8_t c = 0; c < 4; c++) {
-        int32_t sum = 0;
-        for (uint16_t i = 0; i < CAP_LEN; i++) sum += debug_cap_buf[c][i];
-        debug_cap_mean_q8[c] = sum;                 // mean x 256 because CAP_LEN = 256
+    for (uint8_t n = 0; n < CAP_STEP; n++) {
+        if (ui8_ana_pass == 0) {
+            for (uint8_t c = 0; c < 4; c++) i32_ana_sum[c] += debug_cap_buf[c][ui16_ana_i];
+        } else {
+            int32_t d[4];
+            for (uint8_t c = 0; c < 4; c++) {
+                int32_t v = (((int32_t) debug_cap_buf[c][ui16_ana_i] << 8) - debug_cap_mean_q8[c]) >> 4; // deviation in counts x 16
+                if (v > 16383) v = 16383; else if (v < -16383) v = -16383; // +/- 1023 counts max, so that the products fit in 32 bits
+                d[c] = v;
+            }
+            for (uint8_t k = 0; k < 10; k++) i64_ana_cov[k] += d[pa[k]] * d[pb[k]]; // 32 bits product (max 2.7e8) added to a 64 bits accumulator
+            int32_t ds = d[0] + d[1] + d[2];
+            i64_ana_vs += (int64_t) ds * ds;
+            if (ui16_ana_i > 0) { for (uint8_t c = 0; c < 4; c++) i64_ana_ac[c] += d[c] * i32_ana_dp[c]; }
+            for (uint8_t c = 0; c < 4; c++) i32_ana_dp[c] = d[c];
+        }
+        if (++ui16_ana_i >= CAP_LEN) {
+            ui16_ana_i = 0;
+            if (ui8_ana_pass == 0) {
+                for (uint8_t c = 0; c < 4; c++) { debug_cap_mean_q8[c] = i32_ana_sum[c]; i32_ana_sum[c] = 0; } // sum of 256 samples = mean x 256
+                ui8_ana_pass = 1;
+            } else {
+                // sums of (counts x 16)² = counts² x 256 x CAP_LEN ; we want counts² x 16 => >> 12
+                for (uint8_t k = 0; k < 10; k++) { debug_cap_cov_x16[k] = (int32_t) (i64_ana_cov[k] >> 12); i64_ana_cov[k] = 0; }
+                for (uint8_t c = 0; c < 4; c++) { debug_cap_ac1_x16[c] = (int32_t) (i64_ana_ac[c] >> 12); i64_ana_ac[c] = 0; i32_ana_dp[c] = 0; }
+                debug_cap_var_sum_x16 = (int32_t) (i64_ana_vs >> 12);
+                i64_ana_vs = 0;
+                ui8_ana_pass = 0;
+                debug_cap_state = 4;
+                return;
+            }
+        }
     }
-    for (uint16_t i = 0; i < CAP_LEN; i++) {
-        for (uint8_t c = 0; c < 4; c++) d[c] = ((int32_t) debug_cap_buf[c][i] << 8) - debug_cap_mean_q8[c]; // counts x 256
-        for (uint8_t k = 0; k < 10; k++) cov[k] += (int64_t) d[pa[k]] * d[pb[k]];
-        int32_t ds = d[0] + d[1] + d[2];
-        vs += (int64_t) ds * ds;
-        if (i > 0) { for (uint8_t c = 0; c < 4; c++) ac[c] += (int64_t) d[c] * dp[c]; }
-        for (uint8_t c = 0; c < 4; c++) dp[c] = d[c];
-    }
-    // sum of (counts x 256)² = counts² x 65536 x CAP_LEN ; we want counts² x 16 => >> 20
-    for (uint8_t k = 0; k < 10; k++) debug_cap_cov_x16[k] = (int32_t) (cov[k] >> 20);
-    for (uint8_t c = 0; c < 4; c++) debug_cap_ac1_x16[c] = (int32_t) (ac[c] >> 20);
-    debug_cap_var_sum_x16 = (int32_t) (vs >> 20);
 }
 #endif
 int32_t volatile debug_Ialpha;
@@ -623,7 +653,7 @@ void capture_3_phase_current_offset(){  // called by main
     static uint32_t ui32_ADC_Bias_Iv = 1<<(11+ADC_BIAS_SHIFT);
     static uint32_t ui32_ADC_Bias_Iw = 1<<(11+ADC_BIAS_SHIFT);
     #if (DEBUG_NOISE_CAPTURE == (1))
-    if (debug_cap_state == 3) { debug_noise_analyze(); debug_cap_state = 4; } // capture done in irq1: compute the means and covariances here (not in the irq)
+    if (debug_cap_state == 3) debug_noise_analyze_step(); else if (debug_cap_state != 4) debug_noise_analyze_reset(); // capture done in irq1: the means and covariances are computed here in small steps (not in the irq)
     #endif
     // first when motor is not running, update adc bias
     if (ui8_motor_enabled == 0) {
