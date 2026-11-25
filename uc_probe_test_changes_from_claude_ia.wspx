@@ -1748,6 +1748,77 @@
       </innercontent>
       <symbols />
     </node>
+    <node ScreenId="DataScreen11" NodeId="CustomDiagramNode583" OffsetX="1756.265215937824" OffsetY="1458.8518705566746" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="654.2669387755102" Height="249.80322580645159" ZIndex="1" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
+      <innercontent>
+        <content ControlType="DataLogger" Type="DataLogger">
+          <datalogging>
+            <configuration>
+              <settings CurrentCfgFile="" StopLoggingBasedOnMaximunFileSize="false" MaximumFileSize="0" Units="MB">
+                <output Outputfile="C:\Users\pc\Downloads\ucprobe_log.csv" ShowTime="true" ShowDate="true" AutoIncrementFileName="true" ReuseSameFile="false" />
+                <repeat IsUntilDateEnabled="false" IsNumberOfTimesEnabled="true" NumberOfTimes="0" Until="11/25/2026" UseSameLogFile="false" IsEnabled="false">
+                  <time>
+                    <milliseconds>100</milliseconds>
+                    <seconds>0</seconds>
+                    <minutes>0</minutes>
+                    <hour>0</hour>
+                  </time>
+                </repeat>
+                <dataLogger>
+                  <trigger IsEnabled="true" UseCustomConditions="false">
+                    <time>
+                      <milliseconds>100</milliseconds>
+                      <seconds>0</seconds>
+                      <minutes>0</minutes>
+                      <hour>0</hour>
+                    </time>
+                    <Symbols>
+                      <symbol Path="debug_rep_idx" />
+                      <symbol Path="debug_rep_i1" />
+                      <symbol Path="debug_rep_i2" />
+                      <symbol Path="debug_rep_i3" />
+                      <symbol Path="debug_rep_i4" />
+                      <symbol Path="debug_rep_chk" />
+                    </Symbols>
+                    <StartConditions>
+                      <configuration />
+                    </StartConditions>
+                    <StopConditions>
+                      <configuration />
+                    </StopConditions>
+                  </trigger>
+                </dataLogger>
+              </settings>
+            </configuration>
+          </datalogging>
+        </content>
+      </innercontent>
+      <symbols>
+        <symbol path="debug_rep_idx" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="debug_rep_i1" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="debug_rep_i2" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="debug_rep_i3" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="debug_rep_i4" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="debug_rep_chk" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+      </symbols>
+    </node>
+    <node ScreenId="DataScreen11" NodeId="CustomDiagramNode584" OffsetX="1740" OffsetY="1306.5309090909088" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="1" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
+      <innercontent>
+        <content ControlType="Numeric" Type="Numeric1">
+          <definitions NumericFontFamilyValue="Arial Black" NumericFontSizeValue="50" NumericForegroundValue="#FFFFFFFF" NumericTextAlignmentValue="Right" IsThousandSeparatorEnabled="true" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" />
+        </content>
+      </innercontent>
+      <symbols>
+        <symbol path="debug_cap_replay_div" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+      </symbols>
+    </node>
+    <node ScreenId="DataScreen11" NodeId="CustomDiagramNode585" OffsetX="1740" OffsetY="1229.9999999999998" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="12" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
+      <innercontent>
+        <content ControlType="TextTool" Type="TextTool">
+          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" IsVerticalText="false" ContainsAssignedSymbols="false" Text="debug cap replay div" />
+        </content>
+      </innercontent>
+      <symbols />
+    </node>
   </nodes>
   <screens_objects />
   <explorer>
@@ -1775,7 +1846,7 @@
             <Height>0</Height>
           </PreviousContainerDesiredSize>
           <PreviousDesiredWidthInDockedMode>1258.4</PreviousDesiredWidthInDockedMode>
-          <PreviousDesiredHeightInDockedMode>357.60000000000008</PreviousDesiredHeightInDockedMode>
+          <PreviousDesiredHeightInDockedMode>279.19999999999987</PreviousDesiredHeightInDockedMode>
           <Name>usrSymbolBrowser</Name>
           <State>Dock</State>
           <NoHeader>false</NoHeader>
@@ -1784,14 +1855,14 @@
           <TargetDocked />
           <TargetFloating />
           <DesiredWidthInDockedMode>1532.8</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>357.6</DesiredHeightInDockedMode>
+          <DesiredHeightInDockedMode>279.2</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>360</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
           <CanDock>true</CanDock>
           <CanClose>false</CanClose>
           <IsSelectedTab>false</IsSelectedTab>
-          <IsActiveWindow>true</IsActiveWindow>
+          <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
           <TabGroupName>7993094</TabGroupName>
           <IsTabGroupOwner>false</IsTabGroupOwner>
@@ -1848,7 +1919,7 @@
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
             <Width>270.4</Width>
-            <Height>291.19999999999993</Height>
+            <Height>369.59999999999997</Height>
           </PreviousContainerDesiredSize>
           <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>236</PreviousDesiredHeightInDockedMode>
@@ -1860,7 +1931,7 @@
           <TargetDocked />
           <TargetFloating />
           <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>56</DesiredHeightInDockedMode>
+          <DesiredHeightInDockedMode>71.2</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>270</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>30</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -1907,7 +1978,7 @@
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
             <Width>270.4</Width>
-            <Height>291.2</Height>
+            <Height>369.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -1924,7 +1995,7 @@
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
             <Width>270.4</Width>
-            <Height>291.19999999999993</Height>
+            <Height>369.59999999999997</Height>
           </PreviousContainerDesiredSize>
           <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>322.4</PreviousDesiredHeightInDockedMode>
@@ -1936,7 +2007,7 @@
           <TargetDocked>workspaceExplorerMainView</TargetDocked>
           <TargetFloating />
           <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>193.6</DesiredHeightInDockedMode>
+          <DesiredHeightInDockedMode>248</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>90</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -1983,7 +2054,7 @@
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
             <Width>270.4</Width>
-            <Height>291.2</Height>
+            <Height>369.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -2000,7 +2071,7 @@
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
             <Width>270.4</Width>
-            <Height>291.19999999999993</Height>
+            <Height>369.59999999999997</Height>
           </PreviousContainerDesiredSize>
           <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>86.4</PreviousDesiredHeightInDockedMode>
@@ -2012,7 +2083,7 @@
           <TargetDocked>workspaceExplorerMainView</TargetDocked>
           <TargetFloating />
           <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>33.6</DesiredHeightInDockedMode>
+          <DesiredHeightInDockedMode>42.4</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>60</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -2059,7 +2130,7 @@
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
             <Width>270.4</Width>
-            <Height>291.2</Height>
+            <Height>369.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -2095,7 +2166,7 @@
           <CanDock>false</CanDock>
           <CanClose>false</CanClose>
           <IsSelectedTab>false</IsSelectedTab>
-          <IsActiveWindow>false</IsActiveWindow>
+          <IsActiveWindow>true</IsActiveWindow>
           <WindowRect />
           <TabGroupName />
           <IsTabGroupOwner>false</IsTabGroupOwner>
