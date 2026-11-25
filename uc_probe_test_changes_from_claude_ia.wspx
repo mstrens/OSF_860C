@@ -5,7 +5,7 @@
       <symbolfile Filepath="..\build\last_config\mtb-example-xmc-gpio-toggle.elf" ExternallyAdded="false" Core_Identifier="Core0" Device_Identifier="Device0" FileType="ELF_File" />
     </symbolfiles>
   </symbolbrowser>
-  <screens SelectedScreenId="DataScreen3">
+  <screens SelectedScreenId="DataScreen5">
     <screen RegisteredName="DataScreen3" ScreenHeader="Debug Iu Iv Iw noise" ScreenType="DataScreen" />
     <screen RegisteredName="DataScreen4" ScreenHeader="Pll checks" ScreenType="DataScreen" />
     <screen RegisteredName="DataScreen5" ScreenHeader="General" ScreenType="DataScreen" />
@@ -14,7 +14,7 @@
     <node ScreenId="DataScreen5" NodeId="CustomDiagramNode1" OffsetX="78.80965704265887" OffsetY="247.15228818388121" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="170.35973321006543" Height="84.394405100699657" ZIndex="3" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="TextTool" Type="TextTool">
-          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="170.35973321006543" Height="84.394405100699657" IsVerticalText="false" ContainsAssignedSymbols="false" Text="Cordic offset" />
+          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="170.35973321006543" Height="84.394405100699657" IsVerticalText="false" ContainsAssignedSymbols="false" Text="dic offset" />
         </content>
       </innercontent>
       <symbols />
@@ -122,7 +122,7 @@
     <node ScreenId="DataScreen5" NodeId="CustomDiagramNode13" OffsetX="2129.141477885657" OffsetY="280" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="NumericUpDown" Type="NumericUpDown">
-          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="30" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
         </content>
       </innercontent>
       <symbols>
@@ -368,13 +368,13 @@
         </content>
       </innercontent>
       <symbols>
-        <symbol path="irq1_min" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+        <symbol path="ui8_brake_state" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
       </symbols>
     </node>
     <node ScreenId="DataScreen5" NodeId="CustomDiagramNode41" OffsetX="180" OffsetY="720" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="12" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="TextTool" Type="TextTool">
-          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" IsVerticalText="false" ContainsAssignedSymbols="false" Text="IRQ1 min" />
+          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" IsVerticalText="false" ContainsAssignedSymbols="false" Text="brake state" />
         </content>
       </innercontent>
       <symbols />
@@ -451,7 +451,7 @@
       </innercontent>
       <symbols />
     </node>
-    <node ScreenId="DataScreen5" NodeId="CustomDiagramNode50" OffsetX="1690" OffsetY="788.67639745193549" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="1" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
+    <node ScreenId="DataScreen5" NodeId="CustomDiagramNode50" OffsetX="1690" OffsetY="748.84129642199059" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="1" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="Numeric" Type="Numeric1">
           <definitions NumericFontFamilyValue="Arial Black" NumericFontSizeValue="50" NumericForegroundValue="#FFFFFFFF" NumericTextAlignmentValue="Right" IsThousandSeparatorEnabled="true" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" />
@@ -483,24 +483,6 @@
       <innercontent>
         <content ControlType="TextTool" Type="TextTool">
           <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="301.75508748592182" Height="37.385338022885676" IsVerticalText="false" ContainsAssignedSymbols="false" Text="debug Iq" />
-        </content>
-      </innercontent>
-      <symbols />
-    </node>
-    <node ScreenId="DataScreen5" NodeId="CustomDiagramNode54" OffsetX="180" OffsetY="480" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="1" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
-      <innercontent>
-        <content ControlType="Numeric" Type="Numeric1">
-          <definitions NumericFontFamilyValue="Arial Black" NumericFontSizeValue="50" NumericForegroundValue="#FFFFFFFF" NumericTextAlignmentValue="Right" IsThousandSeparatorEnabled="true" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" />
-        </content>
-      </innercontent>
-      <symbols>
-        <symbol path="cordic_offset" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
-      </symbols>
-    </node>
-    <node ScreenId="DataScreen5" NodeId="CustomDiagramNode55" OffsetX="190" OffsetY="390" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="300" Height="60" ZIndex="12" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
-      <innercontent>
-        <content ControlType="TextTool" Type="TextTool">
-          <definitions BackgroundValue="#00FFFFFF" FontFamilyValue="Arial Black" FontSizeValue="24" FontStyleValue="Normal" FontWeightValue="Normal" ForegroundValue="#FF000000" TextAlignmentValue="Left" IsThousandSeparatorEnabled="false" ScalingFactor="1" ScalingOffset="0" ScalingFormat="" LeadingZeroes="0" DecimalPlaces="0" Width="300" Height="60" IsVerticalText="false" ContainsAssignedSymbols="false" Text="cordic offset" />
         </content>
       </innercontent>
       <symbols />
@@ -754,7 +736,7 @@
     <node ScreenId="DataScreen5" NodeId="CustomDiagramNode83" OffsetX="1539.141477885657" OffsetY="297.35279490387074" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="NumericUpDown" Type="NumericUpDown">
-          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="30" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
         </content>
       </innercontent>
       <symbols>
@@ -1096,7 +1078,7 @@
     <node ScreenId="DataScreen3" NodeId="CustomDiagramNode121" OffsetX="2129.141477885657" OffsetY="280" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="NumericUpDown" Type="NumericUpDown">
-          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="30" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
         </content>
       </innercontent>
       <symbols>
@@ -1692,7 +1674,7 @@
     <node ScreenId="DataScreen3" NodeId="CustomDiagramNode187" OffsetX="1539.141477885657" OffsetY="297.35279490387074" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="NumericUpDown" Type="NumericUpDown">
-          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="30" MinimumValue="30" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
         </content>
       </innercontent>
       <symbols>
@@ -1723,7 +1705,7 @@
     <node ScreenId="DataScreen3" NodeId="CustomDiagramNode190" OffsetX="269.14147788565685" OffsetY="240" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
       <innercontent>
         <content ControlType="NumericUpDown" Type="NumericUpDown">
-          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="0" MaximumValue="255" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="128" MinimumValue="0" MaximumValue="255" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
         </content>
       </innercontent>
       <symbols>
@@ -1754,7 +1736,7 @@
           <datalogging>
             <configuration>
               <settings CurrentCfgFile="" StopLoggingBasedOnMaximunFileSize="false" MaximumFileSize="0" Units="MB">
-                <output Outputfile="C:\Users\pc\Downloads\ucprobe_log.csv" ShowTime="true" ShowDate="true" AutoIncrementFileName="true" ReuseSameFile="false" />
+                <output Outputfile="C:\Users\pc\Downloads\ucprobe_log_005.csv" ShowTime="true" ShowDate="true" AutoIncrementFileName="true" ReuseSameFile="false" />
                 <repeat IsUntilDateEnabled="false" IsNumberOfTimesEnabled="true" NumberOfTimes="0" Until="11/25/2026" UseSameLogFile="false" IsEnabled="false">
                   <time>
                     <milliseconds>100</milliseconds>
@@ -1809,6 +1791,16 @@
       </innercontent>
       <symbols />
     </node>
+    <node ScreenId="DataScreen5" NodeId="CustomDiagramNode196" OffsetX="259.14147788565691" OffsetY="240" AllowMove="true" AllowResize="true" AllowRotate="true" AllowSelect="true" IsInRuntimeMode="false" Width="180.85852211434312" Height="82.647205096129255" ZIndex="19" IsLocked="false" RotateAngle="0" Pivot="0.5,0.5" UpdateWhenVisible="true" IsWritableControl="false" WritableValue="0" IsDrawingShape="false" ShapeTypeStr="" RibbonTool="None">
+      <innercontent>
+        <content ControlType="NumericUpDown" Type="NumericUpDown">
+          <definitions IsScrollingOnCircle="false" Max_Validation="OnLostFocus" Min_Validation="OnLostFocus" UseNullOption="false" Value="0" MinimumValue="0" MaximumValue="254" EnableExtendedScrolling="false" EnableRangeAdorner="false" Step="1" IsReadOnly="false" />
+        </content>
+      </innercontent>
+      <symbols>
+        <symbol path="cordic_offset" IsAnArrayElement="false" ElementIndex="0" IsCustomSymbol="false" Mask_Enabled="false" Mask_Start_Bit="0" Mask_End_Bit="0" />
+      </symbols>
+    </node>
   </nodes>
   <screens_objects />
   <explorer>
@@ -1836,7 +1828,7 @@
             <Height>0</Height>
           </PreviousContainerDesiredSize>
           <PreviousDesiredWidthInDockedMode>1532.8</PreviousDesiredWidthInDockedMode>
-          <PreviousDesiredHeightInDockedMode>279.2</PreviousDesiredHeightInDockedMode>
+          <PreviousDesiredHeightInDockedMode>181.67260034904</PreviousDesiredHeightInDockedMode>
           <Name>usrSymbolBrowser</Name>
           <State>Dock</State>
           <NoHeader>false</NoHeader>
@@ -1844,8 +1836,8 @@
           <SideFloating>Left</SideFloating>
           <TargetDocked />
           <TargetFloating />
-          <DesiredWidthInDockedMode>1532.8</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>279.2</DesiredHeightInDockedMode>
+          <DesiredWidthInDockedMode>1006.4</DesiredWidthInDockedMode>
+          <DesiredHeightInDockedMode>162.4</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>360</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -1854,7 +1846,7 @@
           <IsSelectedTab>false</IsSelectedTab>
           <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
-          <TabGroupName>7993094</TabGroupName>
+          <TabGroupName>4392151</TabGroupName>
           <IsTabGroupOwner>false</IsTabGroupOwner>
           <SideTabOrder>0</SideTabOrder>
           <IndexInDockMode>8</IndexInDockMode>
@@ -1891,8 +1883,8 @@
           <FixedHeight>0</FixedHeight>
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
-            <Width>1532.8</Width>
-            <Height>652.8</Height>
+            <Width>1006.4</Width>
+            <Height>584</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -1908,10 +1900,10 @@
           <ZorderInFloatMode>0</ZorderInFloatMode>
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.39999999999998</Width>
+            <Height>467.158115183246</Height>
           </PreviousContainerDesiredSize>
-          <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
+          <PreviousDesiredWidthInDockedMode>190.39999999999998</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>71.2</PreviousDesiredHeightInDockedMode>
           <Name>workspaceExplorerMainView</Name>
           <State>Dock</State>
@@ -1920,8 +1912,8 @@
           <SideFloating>Left</SideFloating>
           <TargetDocked />
           <TargetFloating />
-          <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>71.2</DesiredHeightInDockedMode>
+          <DesiredWidthInDockedMode>190.4</DesiredWidthInDockedMode>
+          <DesiredHeightInDockedMode>80.8</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>270</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>30</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -1930,7 +1922,7 @@
           <IsSelectedTab>false</IsSelectedTab>
           <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
-          <TabGroupName>9313496</TabGroupName>
+          <TabGroupName>60766374</TabGroupName>
           <IsTabGroupOwner>false</IsTabGroupOwner>
           <SideTabOrder>0</SideTabOrder>
           <IndexInDockMode>8</IndexInDockMode>
@@ -1967,8 +1959,8 @@
           <FixedHeight>0</FixedHeight>
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.4</Width>
+            <Height>417.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -1984,10 +1976,10 @@
           <ZorderInFloatMode>0</ZorderInFloatMode>
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.39999999999998</Width>
+            <Height>467.158115183246</Height>
           </PreviousContainerDesiredSize>
-          <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
+          <PreviousDesiredWidthInDockedMode>190.39999999999998</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>248</PreviousDesiredHeightInDockedMode>
           <Name>toolboxMainView</Name>
           <State>Dock</State>
@@ -1996,8 +1988,8 @@
           <SideFloating>Left</SideFloating>
           <TargetDocked>workspaceExplorerMainView</TargetDocked>
           <TargetFloating />
-          <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>248</DesiredHeightInDockedMode>
+          <DesiredWidthInDockedMode>190.4</DesiredWidthInDockedMode>
+          <DesiredHeightInDockedMode>280.8</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>90</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -2006,7 +1998,7 @@
           <IsSelectedTab>false</IsSelectedTab>
           <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
-          <TabGroupName>66558024</TabGroupName>
+          <TabGroupName>23129291</TabGroupName>
           <IsTabGroupOwner>false</IsTabGroupOwner>
           <SideTabOrder>0</SideTabOrder>
           <IndexInDockMode>7</IndexInDockMode>
@@ -2043,8 +2035,8 @@
           <FixedHeight>0</FixedHeight>
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.4</Width>
+            <Height>417.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -2060,10 +2052,10 @@
           <ZorderInFloatMode>0</ZorderInFloatMode>
           <TabOrderIndex>-1</TabOrderIndex>
           <PreviousContainerDesiredSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.39999999999998</Width>
+            <Height>467.158115183246</Height>
           </PreviousContainerDesiredSize>
-          <PreviousDesiredWidthInDockedMode>270.4</PreviousDesiredWidthInDockedMode>
+          <PreviousDesiredWidthInDockedMode>190.39999999999998</PreviousDesiredWidthInDockedMode>
           <PreviousDesiredHeightInDockedMode>42.4</PreviousDesiredHeightInDockedMode>
           <Name>infineonSelectorView</Name>
           <State>Dock</State>
@@ -2072,8 +2064,8 @@
           <SideFloating>Left</SideFloating>
           <TargetDocked>workspaceExplorerMainView</TargetDocked>
           <TargetFloating />
-          <DesiredWidthInDockedMode>270.4</DesiredWidthInDockedMode>
-          <DesiredHeightInDockedMode>42.4</DesiredHeightInDockedMode>
+          <DesiredWidthInDockedMode>190.4</DesiredWidthInDockedMode>
+          <DesiredHeightInDockedMode>48</DesiredHeightInDockedMode>
           <DesiredWidthInFloatingMode>90</DesiredWidthInFloatingMode>
           <DesiredHeightInFloatingMode>60</DesiredHeightInFloatingMode>
           <NoDock>false</NoDock>
@@ -2082,7 +2074,7 @@
           <IsSelectedTab>true</IsSelectedTab>
           <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
-          <TabGroupName>35976753</TabGroupName>
+          <TabGroupName>61533305</TabGroupName>
           <IsTabGroupOwner>false</IsTabGroupOwner>
           <SideTabOrder>0</SideTabOrder>
           <IndexInDockMode>8</IndexInDockMode>
@@ -2119,8 +2111,8 @@
           <FixedHeight>0</FixedHeight>
           <FixedWidth>0</FixedWidth>
           <ContainerSize>
-            <Width>270.4</Width>
-            <Height>369.6</Height>
+            <Width>190.4</Width>
+            <Height>417.6</Height>
           </ContainerSize>
           <PreviousHostWidth>90</PreviousHostWidth>
           <PreviousHostHeight>90</PreviousHostHeight>
@@ -2156,7 +2148,7 @@
           <CanDock>false</CanDock>
           <CanClose>false</CanClose>
           <IsSelectedTab>false</IsSelectedTab>
-          <IsActiveWindow>true</IsActiveWindow>
+          <IsActiveWindow>false</IsActiveWindow>
           <WindowRect />
           <TabGroupName />
           <IsTabGroupOwner>false</IsTabGroupOwner>
@@ -2167,7 +2159,7 @@
           <TabOrderInFloatMode>0</TabOrderInFloatMode>
           <MDIBounds>0,0,124,50</MDIBounds>
           <TDIIndex>1</TDIIndex>
-          <IsSelected>true</IsSelected>
+          <IsSelected>false</IsSelected>
           <MDIMinimizedBounds>0,0,124,24</MDIMinimizedBounds>
           <MDIWindowState>Normal</MDIWindowState>
           <AllowMDIResize>true</AllowMDIResize>
@@ -2308,7 +2300,7 @@
           <CanDock>false</CanDock>
           <CanClose>false</CanClose>
           <IsSelectedTab>false</IsSelectedTab>
-          <IsActiveWindow>false</IsActiveWindow>
+          <IsActiveWindow>true</IsActiveWindow>
           <WindowRect />
           <TabGroupName />
           <IsTabGroupOwner>false</IsTabGroupOwner>
@@ -2319,7 +2311,7 @@
           <TabOrderInFloatMode>0</TabOrderInFloatMode>
           <MDIBounds>0,0,124,50</MDIBounds>
           <TDIIndex>0</TDIIndex>
-          <IsSelected>false</IsSelected>
+          <IsSelected>true</IsSelected>
           <MDIMinimizedBounds>0,0,124,24</MDIMinimizedBounds>
           <MDIWindowState>Normal</MDIWindowState>
           <AllowMDIResize>true</AllowMDIResize>

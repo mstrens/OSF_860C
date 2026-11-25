@@ -336,7 +336,7 @@ volatile int32_t debug_id_var_q7 = 0; // noise of the raw Id = variance in ADC c
 volatile int32_t debug_iq_var_q7 = 0; // same for Iq
 
 // ---- noise diagnostics of the raw ADC results (see the test procedure, step 1) ----
-#define DEBUG_NOISE_CAPTURE (1) // 1 = 256-sample capture of the raw ADC results, analysed in main (2 KB of RAM, a few cycles in irq1 only while capturing); set to 0 in normal use
+#define DEBUG_NOISE_CAPTURE (0) // 1 = 256-sample capture of the raw ADC results, analysed in main (2 KB of RAM, a few cycles in irq1 only while capturing); set to 0 in normal use
 #if (DEBUG_NOISE_CAPTURE == (1))
 #define CAP_LEN 256 // must stay 256 (the >> 4 and >> 20 below assume it)
 volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing in irq1, 3 = captured and analysed by main (about 0.2 s), 4 = results ready and buffer replayed in loop in debug_rep_word (write 1 again to repeat)
