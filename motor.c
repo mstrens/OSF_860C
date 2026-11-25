@@ -334,6 +334,46 @@ int32_t volatile debug_Iw;
 int32_t volatile debug_Iuvw;
 volatile int32_t debug_id_var_q7 = 0; // noise of the raw Id = variance in ADC counts² x 128 (divide by 128); used to compare settings (see DEBUG_PHASE_CURRENTS)
 volatile int32_t debug_iq_var_q7 = 0; // same for Iq
+
+// ---- noise diagnostics of the raw ADC results (see the test procedure, step 1) ----
+#define DEBUG_NOISE_CAPTURE (1) // 1 = 256-sample capture of the raw ADC results, analysed in main (2 KB of RAM, a few cycles in irq1 only while capturing); set to 0 in normal use
+#if (DEBUG_NOISE_CAPTURE == (1))
+#define CAP_LEN 256 // must stay 256 (the >> 4 and >> 20 below assume it)
+volatile uint8_t debug_cap_state = 0;        // ucProbe: write 1 to arm; 2 = capturing, 3 = captured, 4 = results ready (write 1 again to repeat)
+volatile int16_t debug_cap_buf[4][CAP_LEN];  // raw ADC results (12 bits): [0] = I1 (Iu), [1] = I2 (Iv), [2] = I3 (Iw), [3] = Idc; one sample per PWM period (256 samples = 13.4 ms)
+volatile int32_t debug_cap_mean_q8[4];       // mean of each channel in ADC counts x 256 (= the bias of the channel)
+volatile int32_t debug_cap_cov_x16[10];      // covariance matrix in counts² x 16, order: 11 12 13 14 22 23 24 33 34 44 (1 = I1, 2 = I2, 3 = I3, 4 = Idc); sigma = sqrt(cov_x16 / 16)
+volatile int32_t debug_cap_var_sum_x16;      // variance of I1 + I2 + I3 in counts² x 16 (if the 3 noises were independent it would be 11 + 22 + 33)
+volatile int32_t debug_cap_ac1_x16[4];       // lag-1 autocovariance of each channel (counts² x 16): about equal to the variance = slow noise, about 0 = white noise, negative = fast noise
+
+// called by main (via capture_3_phase_current_offset) once the capture is complete
+static void debug_noise_analyze(void) {
+    static const uint8_t pa[10] = {0, 0, 0, 0, 1, 1, 1, 2, 2, 3};
+    static const uint8_t pb[10] = {0, 1, 2, 3, 1, 2, 3, 2, 3, 3};
+    int64_t cov[10] = {0};
+    int64_t ac[4] = {0};
+    int64_t vs = 0;
+    int32_t d[4];
+    int32_t dp[4] = {0, 0, 0, 0};
+    for (uint8_t c = 0; c < 4; c++) {
+        int32_t sum = 0;
+        for (uint16_t i = 0; i < CAP_LEN; i++) sum += debug_cap_buf[c][i];
+        debug_cap_mean_q8[c] = sum;                 // mean x 256 because CAP_LEN = 256
+    }
+    for (uint16_t i = 0; i < CAP_LEN; i++) {
+        for (uint8_t c = 0; c < 4; c++) d[c] = ((int32_t) debug_cap_buf[c][i] << 8) - debug_cap_mean_q8[c]; // counts x 256
+        for (uint8_t k = 0; k < 10; k++) cov[k] += (int64_t) d[pa[k]] * d[pb[k]];
+        int32_t ds = d[0] + d[1] + d[2];
+        vs += (int64_t) ds * ds;
+        if (i > 0) { for (uint8_t c = 0; c < 4; c++) ac[c] += (int64_t) d[c] * dp[c]; }
+        for (uint8_t c = 0; c < 4; c++) dp[c] = d[c];
+    }
+    // sum of (counts x 256)² = counts² x 65536 x CAP_LEN ; we want counts² x 16 => >> 20
+    for (uint8_t k = 0; k < 10; k++) debug_cap_cov_x16[k] = (int32_t) (cov[k] >> 20);
+    for (uint8_t c = 0; c < 4; c++) debug_cap_ac1_x16[c] = (int32_t) (ac[c] >> 20);
+    debug_cap_var_sum_x16 = (int32_t) (vs >> 20);
+}
+#endif
 int32_t volatile debug_Ialpha;
 int32_t volatile debug_Ibeta;
 int32_t volatile debug_angle;
@@ -582,6 +622,9 @@ void capture_3_phase_current_offset(){  // called by main
     static uint32_t ui32_ADC_Bias_Iu = 1<<(11+ADC_BIAS_SHIFT); // variable are shifted to increase accuracy
     static uint32_t ui32_ADC_Bias_Iv = 1<<(11+ADC_BIAS_SHIFT);
     static uint32_t ui32_ADC_Bias_Iw = 1<<(11+ADC_BIAS_SHIFT);
+    #if (DEBUG_NOISE_CAPTURE == (1))
+    if (debug_cap_state == 3) { debug_noise_analyze(); debug_cap_state = 4; } // capture done in irq1: compute the means and covariances here (not in the irq)
+    #endif
     // first when motor is not running, update adc bias
     if (ui8_motor_enabled == 0) {
             //ADC sequences - Iw -> Iv -> Iu  = default sequence set in ISR0
@@ -1019,6 +1062,20 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     if (i32_d2_iq > (1 << 23)) i32_d2_iq = 1 << 23;
     debug_id_var_q7 += ((i32_d2_id * 128) - debug_id_var_q7) >> 7;
     debug_iq_var_q7 += ((i32_d2_iq * 128) - debug_iq_var_q7) >> 7;
+    #endif
+
+    #if (DEBUG_NOISE_CAPTURE == (1))
+    if (debug_cap_state != 0) {   // capture of 256 raw ADC results (the analysis is done in main, see debug_noise_analyze)
+        static uint16_t ui16_cap_idx;
+        if (debug_cap_state == 1) { ui16_cap_idx = 0; debug_cap_state = 2; }
+        if (debug_cap_state == 2) {
+            debug_cap_buf[0][ui16_cap_idx] = (int16_t) I1;
+            debug_cap_buf[1][ui16_cap_idx] = (int16_t) I2;
+            debug_cap_buf[2][ui16_cap_idx] = (int16_t) I3;
+            debug_cap_buf[3][ui16_cap_idx] = (int16_t) (ui32_temp_adc_battery_current_15b >> 3); // Idc, 12 bits
+            if (++ui16_cap_idx >= CAP_LEN) debug_cap_state = 3;
+        }
+    }
     #endif
 
     #if (DEBUG_IRQ1_TIME == (1))
