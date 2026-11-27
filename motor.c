@@ -333,6 +333,7 @@ int32_t volatile debug_Iv;
 int32_t volatile debug_Iw;
 int32_t volatile debug_Iuvw;
 volatile int32_t debug_id_var_q7 = 0; // noise of the raw Id = variance in ADC counts² x 128 (divide by 128); used to compare settings (see DEBUG_PHASE_CURRENTS)
+volatile uint32_t debug_Imag2_max = 0; // peak of |I|² (alpha² + beta², ADC counts² 12 bits) seen in irq1 since it was reset; write 0 with ucProbe to reset; peak phase current in counts = sqrt(value); includes the 5.4 kHz parasitic tone (about 26 counts) (see DEBUG_PHASE_CURRENTS)
 volatile int32_t debug_iq_var_q7 = 0; // same for Iq
 
 // ---- noise diagnostics of the raw ADC results (see the test procedure, step 1) ----
@@ -1065,6 +1066,9 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t i32_alpha_12b = i32_alpha >> 3;
     int32_t i32_beta_12b  = i32_beta >> 3;
     uint32_t ui32_Imag2 = (uint32_t) (i32_alpha_12b * i32_alpha_12b + i32_beta_12b * i32_beta_12b);
+    #if (DEBUG_PHASE_CURRENTS == (1))
+    if (ui32_Imag2 > debug_Imag2_max) debug_Imag2_max = ui32_Imag2; // peak hold for ucProbe (to measure e.g. the braking current when the PWM is active at duty 0)
+    #endif
 
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
     // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)

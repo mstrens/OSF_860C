@@ -414,6 +414,110 @@ Mon estimateur de bruit renvoyait 0 au lieu de ~9 pour un σ de 3 comptes, à ca
 Quand vous aurez les mesures de l'étape 4 (rang gagnant, bruit en fonction du `cordic_offset`), envoyez-les-moi : je pourrai figer le choix et simplifier le code.
 
 
+------------------- nouvelle version des recommandations pour les test faites par claude
+Voir le document "procédure de test pas à pas.md dans ce répertoire doc.
+
+ici seulement la réponse brutte de claude pour permettre la continuation dans une autre session.
+
+# Résumé de la discussion — firmware TSDZ8 (FOC, angle de Park, lead angle, protections)
+
+## 1. Contexte et objectif
+- Projet : firmware OSF pour contrôleur TSDZ8 (XMC1404, ModusToolbox, VS Code sous Windows). FOC sinusoïdal à ~19 kHz, PLL sur capteurs Hall, correction automatique du lead angle basée sur Id.
+- Moteur : 750 W, 23 A de pointe, 4 paires de pôles (rpm = erps × 15). Batterie 48 V (52 V chargée), mais **tous les essais sont faits avec 36 V**. Le home-trainer ne permet pas de forte puissance.
+- Demande initiale : relire `systick.c` et `motor.c`, corriger les erreurs, puis préparer et conduire des tests pas à pas.
+- Préférences : réponses en français, **patch (diff unifié) ET fichier complet**, fins de ligne CRLF. Une aide pour appliquer un patch sous VS Code a été donnée (`git apply`, `patch -p1`, comparaison de fichiers).
+- Décisions : pas de contrôle de cohérence au démarrage ; on teste d'abord avec la version actuelle ; la version v6 (table de phases) plus tard si le gain mesuré est d'au moins 1 µs.
+- ModusToolbox compile tous les `.c` du dossier : supprimez les copies (`motor_claude.c`, `systick_claude.c`), ce qui a déjà résolu vos erreurs de compilation.
+
+## 2. Fichiers et versions
+Fichiers reçus : main.c/h, motor.c/h, systick.c/h, adc.c/h, adc_1.c/h, ebike_app.c/h, common.c/h, cycfg_peripherals.c/h, `lead_angle_curve.md`.
+
+| Version | Contenu |
+|---|---|
+| v1 | `IDC_SLOW_WARN` corrigé (unités), total du lead calculé en `int32` et plafonné, plafond de `step_q15`, saturation ADC, vitesse PLL remise à 0 au timeout Hall, **angle de Park assigné** |
+| v3 | ISR1 simplifiée : Clarke sur 2 phases, protections sur |I|² = α² + β² (crête 1800 comptes, IIR pour le RMS), IIR sur l'Idc, délai de 200 ms avant la protection de crête, `#error` si seuil ≥ 2000, contrôle de sécurité fusionné dans `systick.c` |
+| v4 | aides aux tests : `ui8_lead_corr_enable`, `i16_lead_manual_offset_x10`, `ui8_adc_exclude_rank`, estimateurs de bruit `debug_id_var_q7` / `debug_iq_var_q7`, `DEBUG_PHASE_CURRENTS` |
+| v5 | structure `pll` déplacée avant ISR0, lecture directe du pas PLL, compensation `i16_park_comp_x16` (défaut 0) |
+| v6 | table packée `ui8_LUT_ADC_EXCLUDE` (3 rangs), non utilisée pour l'instant |
+
+**État chez vous :** `motor.c` = v5 (avec `DEBUG_IRQO_TIME` défini dans ISR0 et lignes `debug_Iu/Iv/Iw/Iuvw` ajoutées par vous), `systick.c` = v4, `motor.h` et `systick.h` = v3.
+
+## 3. Constatations et bugs
+**Corrigés**
+- L'angle de Park (`ui16_angle_for_id_prev_q8_8`) n'était **jamais assigné** : il valait 0, y compris dans le code de « printf ».
+- Unité de `IDC_SLOW_WARN` (l'alerte lente ne pouvait jamais se déclencher).
+- Débordement du total du lead (clamp à 45° au lieu de ~0°).
+- Seuil de crête de 2240 comptes > pleine échelle ADC (±2047).
+- Vitesse PLL figée après l'arrêt.
+
+**Non corrigés (à reprendre plus tard)**
+- Calibration Hall : déclenchement à n'importe quelle vitesse au premier front (`valid_prev_hall_ticks`) et `accum_angle` en `int16`.
+- `pll_init` part de l'angle de début de secteur (pas du centre).
+- Accès concurrents : `ui16_g_duty_cycle` modifié par SysTick et ISR0, `ui8_motor_enabled` non volatile.
+- La tension batterie et le frein sont lus sans filtrage.
+- L'IRQ matérielle de surcourant `VADC0_G0_0` est commentée dans `main.c` (le handler de `motor.c` est inactif).
+- `init_lead_tables()` en flottants logiciels dans l'ISR SysTick.
+- Bruit de capture du biais ADC : appelé environ toutes les 11 ms, uniquement moteur désactivé, filtre 1/128 (τ ≈ 1,4 s), sans délai après un défaut.
+- Dernières lectures du diviseur MATH (`DIVST.BSY`) non vérifiées.
+
+## 4. Architecture et timing
+- PWM center-aligned : période de 3360 ticks (52,5 µs), dead time de 120 ticks.
+- **ISR0** : `ONE_MATCH` à la valley. **ADC** : déclencheur au pic (compare montant à 1679). **ISR1** : compare descendant à 1300 (5,9 µs après le pic). ISR0 et ISR1 ont la même priorité (2), POSIF 1, SysTick la plus basse. ISR1 dure 12 à 16 µs, ISR0 5 à 18 µs.
+- Chaîne d'application supposée (non confirmée dans les registres) : valeurs calculées dans l'ISR0 du cycle N-1, effectives au cycle N.
+- **Angle de Park :** le PLL est recalé sur l'angle de base du secteur Hall avant le pas, mais le front n'est traité que dans l'ISR0 suivant (0 à 1 période de retard). L'angle publié est donc en moyenne en avance d'environ ½ période sur la position à l'instant de l'ISR0 : compensation par défaut 0 (`i16_park_comp_x16`, en 1/16 de pas PWM). Il reste environ 1 période de retard avant l'application du PWM, absorbée par `hall_reference_angle` et la table de lead.
+- **Fenêtre d'échantillonnage :** demi-fenêtre = (1680 − CR) − 120 ticks. La phase au CR le plus haut a la fenêtre la plus courte (aucune fenêtre au duty maximal ; fenêtre ≥ 1,6 µs jusqu'à duty ≈ 198). Hypothèse (non vérifiée) : cette phase est la moins fiable. L'ancienne table `ui8_LUT_SECTOR_CASE` faisait déjà ce choix. Elle est exacte sur 255 indices sur 256 (l'indice 128 est une égalité exacte). Le classement des CR ne dépend que de l'index de la LUT, pas du duty.
+- **Clarke 2 phases :** U exclue : α = −(Iv + Iw), β = (Iv − Iw)/√3 ; V exclue : α = Iu, β = −(Iu + 2Iw)/√3 ; W exclue : α = Iu, β = (Iu + 2Iv)/√3.
+- **ADC (`adc_1.c`) :** I1 (G1 ch0, alias 3, P2.11) et I2 (G0 ch0, alias 3, P2.10) convertis simultanément, puis I3 (G1 ch1, alias 4, P2.9) et Idc (G0 ch1, P2.8) une conversion plus tard. Temps d'échantillonnage 3 (4 × tadci) sur toutes les voies, 12 bits, pas de réduction de données, diviseur d'horloge analogique 0. Permutation 0 : Iu = I1, Iv = I2, Iw = I3, avec `cordic_offset` = 128.
+
+## 5. Échelles
+- Idc : 0,04 A par compte ADC 12 bits (25 comptes/A, contrôlé au multimètre), pleine échelle ≈ 164 A. `IDC_NOMINAL_AMPERE` = 13 → déclenchement rapide à 39 A, alerte lente à 26 A. `ADC_10_BIT_BATTERY_CURRENT_MAX` = 143 (23 A).
+- Ratio des phases : **inconnu**. Hypothèses : ≈ 25 comptes/A (gain identique à l'Idc, saturation vers ±82 A), ≈ 12,5 (même courant à la saturation) ou ≈ 10 (même point de fonctionnement).
+- Relation : Idc ≈ 0,825 × D × cosφ × I_crête. Mesure : r = |I| × 0,825 × D × cosφ ÷ Idc.
+
+## 6. Lead angle
+- Table : angle(rpm) = 0,464 × arctan(0,000297 × rpm), ajustée par « printf » sur des mesures faites avec un Park constant. Ses « corrections observées » (0, +2, +5, +5…) sont probablement des artefacts (vitesses commensurables avec les 200 Hz de mise à jour, décalages continus) : **la table n'est pas validée comme optimum**, erreur possible d'environ 5° au-dessus de 2000 rpm. Sans conséquence visible : 5° d'erreur ne coûte que cos 5° en couple et environ 0,8 % en pertes.
+- Terme de courant : constante 17 (Q8.8 par pas de 0,16 A) = 4,2° pour 45 pas (le commentaire annonce 3°). Il est basé sur l'**Idc**, donc dépend de la tension batterie (×1,44 entre 52 V et 36 V pour un même couple). Proposition en attente : le baser sur |I|.
+- La correction automatique est limitée à ±7°.
+- **36 V :** pas de problème de sécurité. En revanche la vitesse maximale à vide est plus basse (≈ 0,7 à 0,8 de celle à 52 V), les derniers points de la table (4700 et 5500 rpm) peuvent être hors de portée, et le terme basé sur l'Idc doit être revalidé à 48 ou 52 V.
+
+## 7. Procédure de test
+Document complet : https://claude.ai/artifact/K8Pe8jRNZaPFoqf29zqGFT (9 étapes + 3 annexes). En résumé :
+1. À l'arrêt : biais, bruit, somme des phases, temps d'ISR.
+2. Première rotation à vide.
+3. Cohérence de l'angle de Park.
+4. Mise en charge et ratio comptes/A.
+5. Lead optimal par balayage, `cordic_offset`, compensation de Park.
+6. Fort duty et choix de la phase exclue.
+7. Correction automatique.
+8. Protections.
+9. Retour à la configuration normale, puis route et revalidation à 48/52 V.
+
+**Réglages de départ :** `TESTING_MODE`, courant cible de test 0 (armer avec ucProbe), duty 60, `ADC_10_BIT_BATTERY_CURRENT_MAX` = 62, `IDC_NOMINAL_AMPERE` = 6, `ui8_lead_corr_enable` initial 0. Le moteur démarre seul en `TESTING_MODE` dès que le courant cible dépasse 0 ; arrêt par le frein ou par courant cible à 0.
+
+## 8. Point en cours (étape 1) — non encore traité
+Mesures à l'arrêt : `ADC_Bias_Iu/Iv/Iw` = 2030, 2040, 2031 (± 2). Mais `debug_Iu/Iv/Iw` fluctuent de ± 250 et leur somme de ± 160.
+
+Analyse provisoire :
+- Si ces valeurs sont en **unités 15 bits** (÷ 8), cela fait ± 31 et ± 20 comptes. C'est au-dessus du critère « moins de 6 comptes » du document, mais ce critère était une estimation de ma part. Si elles sont déjà en comptes, ce serait un vrai problème : à confirmer.
+- Un biais stable à ± 2 est compatible avec un bruit brut d'environ 10 comptes (σ), car le filtre 1/128 à ~90 Hz le divise par ~16. Le bruit serait donc réel (analogique), pas un bug de calcul.
+- La somme (± 160) est plus petite que les valeurs individuelles (± 250), alors que trois bruits indépendants donneraient environ ×1,7 : les bruits semblent corrélés ou en opposition (diaphonie entre conversions ?).
+- Impact : Id et Iq sont moyennés sur 64 échantillons (σ ≈ 1,2 comptes), donc acceptable pour le contrôle. À vérifier en marche (étape 6).
+
+Diagnostics proposés (non réalisés) :
+1. Estimateur de variance par phase et de la somme, pour obtenir σ en comptes.
+2. Buffer de capture de 256 échantillons à 19 kHz (spectre et corrélations).
+3. Comparer au bruit brut de l'Idc.
+4. Tester un temps d'échantillonnage plus long (`sample_time_std_conv` de 3 vers 7, par exemple).
+5. Chercher un couplage avec le PWM du capteur de couple.
+
+## 9. Suites en attente
+- Répondre au point 8 et, si vous le souhaitez, préparer le patch de diagnostic.
+- Modifications proposées non faites : `main.h` et `systick.c` pour les réglages de départ, correction des commentaires périmés, terme de lead basé sur |I|, décalage commun des CR pour émuler un fort duty à faible duty, mise à jour de `lead_angle_curve.md`.
+- Résultats à collecter : ratio r, lead optimal par vitesse, `cordic_offset`, meilleur rang de phase exclue.
+
+## 10. Pour le nouveau chat
+Renvoyez `motor.c`, `systick.c` et `main.h` actuels (et `ebike_app.c` si on retouche le mode test), ainsi que ce résumé. Si vous le pouvez, ajoutez les relevés ucProbe (biais, `debug_Iu/Iv/Iw/Iuvw`, unités utilisées pour ± 250).
+
 
 ----------------------
 a faire :

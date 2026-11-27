@@ -691,14 +691,14 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	}
 	
     // check if the motor should be enabled or disabled
-	// stop the motor e.g. if erps = 0 and current target and duty cycle are both 0
+	// stop the motor e.g. if erps = 0 (or at once in TESTING_MODE) and current target and duty cycle are both 0
     if (ui8_motor_enabled
 		&& ((ui8_brake_state)
 			|| (ui8_m_system_state & ERROR_MOTOR_BLOCKED)
 			|| (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
 			|| (ui8_m_system_state & ERROR_THROTTLE)
 			|| (ui8_m_system_state & ERROR_FATAL)
-			|| ((ui16_motor_speed_erps == 0u)
+			|| (((ui16_motor_speed_erps == 0u) || (ui8_test_mode_flag == TESTING_MODE)) // in TESTING_MODE we do not wait for the rotor to stop: an active PWM at duty 0 brakes a rotating motor electrically
 				&& (ui8_adc_battery_current_target == 0u)
 				&& (ui16_g_duty_cycle == 0u)))) {
         ui8_motor_enabled = 0;
