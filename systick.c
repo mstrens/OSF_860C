@@ -481,6 +481,201 @@ static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)
 
 
 // ---------------------------------------------------
+// Slow filters and derived values for ucProbe (tests, procedure steps 3 to 7)
+// Computed at 200 Hz in update_lead_angle() (never in an ADC/PWM interrupt).
+// All values are integers; the suffix gives the unit: x10 = 0.1 unit, x100 = 0.01 unit, x1000 = 0.001 unit.
+// "counts" = ADC 12 bits counts. Set DEBUG_SLOW_FILTERS to 0 to remove all this in normal use.
+// Group of variables in ucProbe: all names start with sf_
+// ---------------------------------------------------
+#define DEBUG_SLOW_FILTERS (1)
+#if (DEBUG_SLOW_FILTERS == (1))
+
+extern volatile uint32_t ui32_Imag2_filt;                       // motor.c
+extern volatile int32_t debug_id;                               // motor.c (Id averaged on 64 values, 15 bits units)
+extern volatile int32_t debug_iq;                               // motor.c
+extern volatile int32_t debug_id_var_q7;                        // motor.c (variance of raw Id x 128, counts^2)
+extern volatile int32_t debug_iq_var_q7;                        // motor.c
+extern volatile int32_t debug_Iuvw;                             // motor.c (Iu+Iv+Iw, 15 bits units)
+extern uint32_t ui32_adc_battery_current_15b;                   // motor.c (Idc, 15 bits units: 1 unit = 0.005 A)
+
+// ---- settings (change them with ucProbe) ----
+volatile uint8_t  sf_filter_shift = 7;      // IIR time constant = 5 ms * 2^shift (7 -> 0.64 s, 8 -> 1.3 s, 10 -> 5 s); allowed 1..10; settling time = about 3 time constants
+volatile uint8_t  sf_reset = 0;             // write 1 to restart the filters from the present values (e.g. just after a change of lead offset, cordic offset, duty...)
+volatile int16_t  sf_idc_offset_15b = 0;    // Idc zero offset subtracted before filtering (15 bits units, 1 unit = 0.005 A); 0 = none
+
+// ---- filtered currents (Park frame) ----
+volatile int32_t sf_id_x10 = 0;             // filtered Id (counts x10); Id < 0 = lead too large (field weakening side), Id > 0 = lead too small
+volatile int32_t sf_iq_x10 = 0;             // filtered Iq (counts x10)
+volatile int32_t sf_imean_x10 = 0;          // sqrt(Id_f² + Iq_f²) = amplitude of the fundamental current (counts x10); free of the noise and of the ripple (it averages to 0)
+volatile int32_t sf_imag_x10 = 0;           // sqrt(filtered |I|²) (counts x10); includes the 5.4 kHz tone and the ripple
+volatile int32_t sf_imag_over_imean_x100 = 0; // sf_imag / sf_imean x 100 : 100 = no noise or ripple; grows with the noise/ripple
+volatile int32_t sf_id_over_iq_x1000 = 0;   // Id_f / Iq_f x 1000 (0 when Iq_f < 2 counts)
+volatile int32_t sf_psi_x10 = 0;            // angle of the current vector ahead of the q axis = atan(-Id_f/Iq_f) in 0.1 degree (>0 when Id < 0); 0 when Iq_f < 2 counts
+// ---- battery side ----
+volatile int32_t sf_idc_x100 = 0;           // filtered Idc in 0.01 A (after the offset)
+volatile int32_t sf_duty_x1000 = 0;         // D = duty / 256 x 1000 (duty 100% = 256)
+volatile int32_t sf_lead_x10 = 0;           // total lead angle in 0.1 degree (includes the manual offset)
+volatile int32_t sf_phi_x10 = 0;            // sf_lead - sf_psi in 0.1 degree: indicative angle between voltage and current (assumes that the Park angle and the PWM angle have the same reference)
+// ---- ratio counts / ampere of the phase current (step 4); 0 when Idc < SF_IDC_MIN_X100 ----
+volatile int32_t sf_r_x10 = 0;              // r = Imean x 0.75 x m / Idc with m = 1.1 x D (counts per A x 10), no correction
+volatile int32_t sf_r_cos_x10 = 0;          // same x cos(lead)
+volatile int32_t sf_r_dt_x10 = 0;           // same x cos(lead) and with m reduced by the dead time (matters at low duty)
+// ---- noise indicators to compare settings at the same speed and load (exclude rank, cordic offset, park compensation) ----
+volatile int32_t sf_id_sigma_x10 = 0;       // filtered standard deviation of raw Id (counts x10)
+volatile int32_t sf_iq_sigma_x10 = 0;       // same for Iq
+volatile int32_t sf_phase_sum_rms_x10 = 0;  // rms of Iu+Iv+Iw (counts x10)
+
+#define SF_MIN_IQ_X10        20             // below 2 counts of Iq the angle and the ratio Id/Iq are not computed
+#define SF_IDC_MIN_X100      30             // below 0.3 A the ratio counts/A is not computed
+#define SF_M_PER_D_X1000     1100           // fundamental of the PWM table (923.8) / 840 = 1.0998 : m = 1.1 x D (m = peak phase voltage / (Vdc/2))
+#define SF_DEADTIME_TICKS    120            // dead time in ticks of 15.6 ns (cycfg_peripherals.c)
+// loss of m due to the dead time: (4/pi) x 2 x dead_time / PWM_period = 8/pi x 120 / 3360 = 0.091 (x1000 = 91); 2546 = 8000/pi
+#define SF_DEADTIME_LOSS_X1000 ((int32_t)((2546L * SF_DEADTIME_TICKS + PWM_COUNTER_MAX) / (2L * PWM_COUNTER_MAX)))
+
+// cos(angle) x 1000 for 0, 5, 10, ... 45 degrees
+static const uint16_t sf_cos_x1000[10] = {1000, 996, 985, 966, 940, 906, 866, 819, 766, 707};
+
+static uint32_t sf_isqrt(uint32_t v)        // integer square root (no floating point)
+{
+    uint32_t res = 0;
+    uint32_t bit = 1UL << 30;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= res + bit) { v -= res + bit; res = (res >> 1) + bit; }
+        else res >>= 1;
+        bit >>= 2;
+    }
+    return res;
+}
+
+// atan(num/den) in 0.1 degree, num >= 0, den > 0; result 0..900 (error about 0.3 degree at worst)
+static int32_t sf_atan_deg_x10(uint32_t num, uint32_t den)
+{
+    uint32_t x;
+    int32_t invert = 0;
+    if (num > den) { uint32_t t = num; num = den; den = t; invert = 1; }
+    x = (num * 1024u) / den;                                    // 0..1024 = ratio in Q10
+    uint32_t t = (x * (1024u - x)) >> 10;                       // x(1-x) in Q10
+    uint32_t poly = 143565u + ((38912u * x) >> 10);             // (140.2 + 38 x) in Q10
+    int32_t a = (int32_t) ((450u * x) >> 10) + (int32_t) ((t * poly) >> 20);   // 45 x + x(1-x)(14.02 + 3.8 x) in degree x 10
+    return invert ? (900 - a) : a;
+}
+
+static void update_slow_filters(void)
+{
+    static uint8_t initialized = 0;
+    static int32_t acc_id_q8 = 0, acc_iq_q8 = 0;               // 15 bits units x 256
+    static int32_t acc_imag2_q4 = 0;                           // counts² x 16
+    static int32_t acc_idc_q8 = 0;                             // 15 bits units x 256
+    static int32_t acc_idvar = 0, acc_iqvar = 0;               // counts² x 128
+    static int32_t acc_sum2_q4 = 0;                            // counts² x 16
+
+    // ---- inputs (each one is read once) ----
+    int32_t i32_id15 = debug_id;
+    int32_t i32_iq15 = debug_iq;
+    uint32_t ui32_imag2 = ui32_Imag2_filt;
+    if (ui32_imag2 > 0x00FFFFFFu) ui32_imag2 = 0x00FFFFFFu;    // avoid overflows after x 16
+    int32_t i32_imag2 = (int32_t) ui32_imag2;
+    int32_t i32_idc15 = (int32_t) ui32_adc_battery_current_15b - (int32_t) sf_idc_offset_15b;
+    if (i32_idc15 < 0) i32_idc15 = 0;
+    int32_t i32_idvar = debug_id_var_q7;
+    int32_t i32_iqvar = debug_iq_var_q7;
+    if (i32_idvar < 0) i32_idvar = 0;
+    if (i32_iqvar < 0) i32_iqvar = 0;
+    int32_t i32_sum = debug_Iuvw / 8;                          // counts
+    int32_t i32_sum2 = i32_sum * i32_sum;
+    uint32_t ui32_duty16 = ui16_g_duty_cycle;                  // Q8.8, 100% = 65536
+    uint32_t ui32_lead16 = ui16_lead_total_q8_8;               // 360 degrees = 65536
+
+    uint8_t ui8_sh = sf_filter_shift;
+    if (ui8_sh < 1) ui8_sh = 1;
+    if (ui8_sh > 10) ui8_sh = 10;
+
+    // ---- IIR filters ----
+    if ((initialized == 0) || (sf_reset != 0)) {               // start from the present values
+        acc_id_q8 = i32_id15 * 256;
+        acc_iq_q8 = i32_iq15 * 256;
+        acc_imag2_q4 = i32_imag2 * 16;
+        acc_idc_q8 = i32_idc15 * 256;
+        acc_idvar = i32_idvar;
+        acc_iqvar = i32_iqvar;
+        acc_sum2_q4 = i32_sum2 * 16;
+        initialized = 1;
+        sf_reset = 0;
+    } else {
+        acc_id_q8 += ((i32_id15 * 256) - acc_id_q8) >> ui8_sh;
+        acc_iq_q8 += ((i32_iq15 * 256) - acc_iq_q8) >> ui8_sh;
+        acc_imag2_q4 += ((i32_imag2 * 16) - acc_imag2_q4) >> ui8_sh;
+        acc_idc_q8 += ((i32_idc15 * 256) - acc_idc_q8) >> ui8_sh;
+        acc_idvar += (i32_idvar - acc_idvar) >> ui8_sh;
+        acc_iqvar += (i32_iqvar - acc_iqvar) >> ui8_sh;
+        acc_sum2_q4 += ((i32_sum2 * 16) - acc_sum2_q4) >> ui8_sh;
+    }
+
+    // ---- filtered currents ----
+    sf_id_x10 = (acc_id_q8 * 5) >> 10;                         // 15 bits -> counts x 10 : x 10 / 8 / 256
+    sf_iq_x10 = (acc_iq_q8 * 5) >> 10;
+    int32_t i32_id = sf_id_x10;
+    int32_t i32_iq = sf_iq_x10;
+    uint32_t ui32_imean = sf_isqrt((uint32_t) (i32_id * i32_id) + (uint32_t) (i32_iq * i32_iq));
+    sf_imean_x10 = (int32_t) ui32_imean;
+    sf_imag_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_imag2_q4 >> 4)) * 100u);
+    sf_imag_over_imean_x100 = (ui32_imean > 0) ? (int32_t) (((uint32_t) sf_imag_x10 * 100u) / ui32_imean) : 0;
+
+    if (i32_iq >= SF_MIN_IQ_X10) {
+        uint32_t ui32_abs_id = (uint32_t) ((i32_id < 0) ? -i32_id : i32_id);
+        int32_t i32_psi = sf_atan_deg_x10(ui32_abs_id, (uint32_t) i32_iq);
+        sf_id_over_iq_x1000 = (i32_id * 1000) / i32_iq;
+        sf_psi_x10 = (i32_id > 0) ? -i32_psi : i32_psi;        // > 0 when Id < 0
+    } else {
+        sf_id_over_iq_x1000 = 0;
+        sf_psi_x10 = 0;
+    }
+
+    // ---- battery side ----
+    sf_idc_x100 = acc_idc_q8 >> 9;                             // 15 bits units (0.005 A) x 256 -> 0.01 A
+    sf_duty_x1000 = (int32_t) ((ui32_duty16 * 1000u) >> 16);
+    int32_t i32_m_x1000 = (int32_t) ((ui32_duty16 * (uint32_t) SF_M_PER_D_X1000) >> 16);
+    sf_lead_x10 = (int32_t) ((ui32_lead16 * 225u) >> 12);      // x 3600 / 65536
+    sf_phi_x10 = sf_lead_x10 - sf_psi_x10;
+
+    // cos(lead), linear interpolation in the table (0..45 degrees)
+    int32_t i32_lead_x10 = sf_lead_x10;
+    if (i32_lead_x10 < 0) i32_lead_x10 = 0;
+    if (i32_lead_x10 > 449) i32_lead_x10 = 449;
+    int32_t i32_idx = i32_lead_x10 / 50;
+    int32_t i32_frac = i32_lead_x10 % 50;
+    int32_t i32_cos_x1000 = (int32_t) sf_cos_x1000[i32_idx]
+        + (((int32_t) sf_cos_x1000[i32_idx + 1] - (int32_t) sf_cos_x1000[i32_idx]) * i32_frac) / 50;
+
+    // ---- ratio counts / A : r = Imean x 0.75 x m / Idc  (Idc = 0.75 x m x I x cos(phi) for a sinusoidal drive, no loss) ----
+    uint32_t ui32_idc = (uint32_t) sf_idc_x100;
+    if ((ui32_idc >= SF_IDC_MIN_X100) && (ui32_imean > 0)) {
+        // r x 10 = imean_x10 x m_x1000 x 3 / (40 x idc_x100)
+        uint32_t ui32_r = (ui32_imean * (uint32_t) i32_m_x1000 * 3u + 20u * ui32_idc) / (40u * ui32_idc);
+        sf_r_x10 = (int32_t) ui32_r;
+        sf_r_cos_x10 = (int32_t) ((ui32_r * (uint32_t) i32_cos_x1000 + 500u) / 1000u);
+        int32_t i32_m_dt_x1000 = i32_m_x1000 - SF_DEADTIME_LOSS_X1000;
+        if (i32_m_dt_x1000 > 0) {
+            uint32_t ui32_r_dt = (ui32_imean * (uint32_t) i32_m_dt_x1000 * 3u + 20u * ui32_idc) / (40u * ui32_idc);
+            sf_r_dt_x10 = (int32_t) ((ui32_r_dt * (uint32_t) i32_cos_x1000 + 500u) / 1000u);
+        } else {
+            sf_r_dt_x10 = 0;
+        }
+    } else {
+        sf_r_x10 = 0;
+        sf_r_cos_x10 = 0;
+        sf_r_dt_x10 = 0;
+    }
+
+    // ---- noise indicators ----
+    sf_id_sigma_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_idvar >> 7)) * 100u);
+    sf_iq_sigma_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_iqvar >> 7)) * 100u);
+    sf_phase_sum_rms_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_sum2_q4 >> 4)) * 100u);
+}
+#endif // DEBUG_SLOW_FILTERS
+
+// ---------------------------------------------------
 // Boucle systick 1kHz
 // ---------------------------------------------------
 void update_lead_angle(void)
@@ -592,6 +787,10 @@ void update_lead_angle(void)
     i32_lead_total_q8_8 += fw_lead_offset_q8_8;
     i32_lead_total_q8_8 += ((int32_t) i16_lead_manual_offset_x10 * 65536) / 3600; // 0.1 degree -> Q8.8 (360 degrees = 65536)
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
+
+    #if (DEBUG_SLOW_FILTERS == (1))
+    update_slow_filters();   // slow filters and derived values for ucProbe (tests)
+    #endif
 
 }
 
