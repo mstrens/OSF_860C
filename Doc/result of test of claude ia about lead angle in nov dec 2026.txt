@@ -1,0 +1,175 @@
+Test step1
+J'ai fait 4 essais tous avec sample = 3. Voici les résultats:
+debug_cap_cov_x16[10]
+5682 322 -3854 0 5613 -4089 10 5417 -17 11
+5749 237 -3854 0 5778 -4203 18 5538 -20 11
+5654 165 -3842 -12 5770 -4205 37 5642 -24 10
+5851 202 -3911 -2 5768 -4184 4 5586 -7 9
+
+debug_cap_var_sum_x16
+1496
+1429
+1307
+1424
+
+debug_cap_ac1_x16[4]
+-1293 -1266 -1201 3
+-1050 -1060 -993 2
+-1612 -1668 -1584 1
+-1741 -1689 -1651 1
+
+debug_cap_mean_q8[4]
+520118 522678 520257 372
+520196 522735 520264 383
+519959 522448 520114 336
+520373 522838 520555 356
+
+Voici les résultats avec sample = 7. Il y a quelques différences
+debug_cap_cov_x16[10]
+5589 1705 -5108 18 5582 -1403 26 5414 -14 10
+
+debug_cap_var_sum_x16
+6976
+
+debug_cap_ac1_x16[4]
+-1692 2729 -1637 1
+
+debug_cap_mean_q8[4]
+520909 522817 520788 342
+
+Je joins aussi le log du buffer
+
+Test step2: avec battery current target = 2
+duty cycle : 60	100	140	180	210
+erps : 575/585	1095/1110	1620/1650	2150/2220	2520/2620
+IDC filtered : 0	0	0	1	1
+Idc 15b : 8/16	0/24	16/32	16/80	48/96
+irq0 max toujours 18
+irq1 max toujours 14
+A noter que quand je redescends battery current target testing à 0, le moteur ne s'arrête pas. PWMdyty cycle max est alors resté à 210.
+Je n'ai pas pu tester le brake car mon capteur est défectueux
+
+--------------
+Le capteur de frein a été réparé et est OK.
+
+pour la phase 3, j'ai mis une petite résistance avec le trainer pour augmenter le courant. J'aurais dû mettre duty_target_tesing = 120/150 mais j'ai mis moins car il suffisait d'avoir plus de 3000 pour imag2_filtered et j'avais déjà une valeur entre 3000 et 7000.
+
+
+J'ai fait le test 3 avec current target testing = 2 et duty target testing = 100. Voici les résultats. Ils fluctuent beaucoup et donc je donne les valeurs min et max lues. 
+Comme elles ne sont pas constantes et que la fréquence de lecture est assez lentes, elles ne sont peut être pas représentatives des extrèmes.
+A noter que c'est pêut-être la chaine et le trainer qui provoquent les variations. J'espère que ces données permettent quand même de tirer des conclusions.
+debug angle: 5000/62000
+raw Id= -400/100
+raw Iq= -200/1000
+idvar q7 = 65000/85000
+iqvar q7 = 140000/200000
+Imag2_filt = 3000/7500
+debugIuvw sum= -170/150
+erps=64/68
+
+
+------------------
+Suite à ce test, on a modifié le programme pour ajouter des filtres lents. Voici la discussion avec claude à ce sujet:
+
+On a constaté que le log de plusieurs variables ne donne pas des valeurs synchrones. Je pense que filtrer sera de toute façon utile pour voir directement dans uc l'influence d'un changement de certains paramètres (lead offset, cordic offset...). Je propose donc d'ajouter tous les filtres qui te paraissent utiles. S'il y a des valeurs dérivées (ratios Id/Iq?, ...) à calculer/suivre en live dans ucprobe lors d'une des étapes suivantes prévues, peux tu aussi directement les inclure dans le code soit dans systick soit dans ebike_app. Je pense par exemple pour l'étape 4 à ta remarque disant Calcul : r (comptes/A) ≈ |I| × 0,825 × D ÷ Idc. Si le lead dépasse environ 10°, multipliez le résultat par cos(lead). Précision attendue : 10 à 15 %. Il y a peut être d'autres valeurs qui seraient utiles dans cette phase ou une des suivantes
+
+Je vérifie dans motor.c comment le duty devient une tension (pour contrôler le facteur 0,825), puis je prépare le patch de systick.c.
+
+Le patch et systick.c complet (CRLF) sont prêts. Seul systick.c est modifié, et rien n'est ajouté dans les interruptions ADC/PWM. Le calcul tourne à 200 Hz à la fin de update_lead_angle(), en entiers sans flottants, pour environ 1 à 2 % de CPU de SysTick.
+
+Je n'ai pas pu compiler sous ModusToolbox. J'ai seulement testé le bloc sur PC (débordements, précision de l'arctangente, cas simulé avec r = 12,5 comptes/A). Le patch s'applique proprement sur ton systick.c actuel, et le résultat est identique au fichier complet.
+
+Réglages (ucProbe). Les valeurs publiées sont des entiers avec un suffixe d'unité : _x10 = dixièmes, _x100 = centièmes, _x1000 = millièmes.
+
+sf_filter_shift (7 par défaut) donne τ = 5 ms × 2^shift, soit 0,64 s. Après un changement de paramètre, compte environ 3 τ. Autorisé de 1 à 10.
+sf_reset : écris 1 pour repartir des valeurs présentes. Utile juste après un changement de lead, de cordic_offset ou de duty.
+sf_idc_offset_15b (0 par défaut) : décalage à retrancher d'Idc (1 unité = 0,005 A). À l'arrêt tu lisais ~1,4 comptes, soit ~0,06 A.
+
+Courants filtrés (comptes 12 bits ×10).
+
+sf_id_x10, sf_iq_x10.
+sf_imean_x10 = √(Id² + Iq²) filtrés : amplitude du courant fondamental. Ni la sinusoïde parasite ni l'ondulation n'y entrent, donc c'est la bonne valeur pour l'étape 4 (plus fiable que √Imag2).
+sf_imag_x10 : √ de l'Imag2 filtré, avec bruit et ondulation.
+sf_imag_over_imean_x100 : rapport des deux (100 = pas de bruit).
+sf_id_over_iq_x1000 : rapport Id/Iq.
+sf_psi_x10 : angle du courant en 0,1°, positif quand Id < 0, comme tes mesures.
+
+Côté batterie.
+
+sf_idc_x100 : Idc en 0,01 A.
+sf_duty_x1000 : D = duty/256.
+sf_lead_x10 : lead total en 0,1° (manual offset inclus).
+sf_phi_x10 = lead − ψ. C'est indicatif : il suppose que l'angle de Park et celui du PWM ont la même référence, ce qui n'est pas garanti.
+
+Ratio comptes/A (étape 4), ×10, à 0 si Idc < 0,3 A.
+
+sf_r_x10 : formule brute.
+sf_r_cos_x10 : multipliée par cos(lead).
+sf_r_dt_x10 : idem, avec la tension réduite par le temps mort.
+
+Indicateurs de bruit (σ en comptes ×10), pour comparer deux réglages à même vitesse et même charge.
+
+sf_id_sigma_x10, sf_iq_sigma_x10.
+sf_phase_sum_rms_x10 : valeur efficace de Iu+Iv+Iw. Utile aux étapes 5 et 6.
+
+Sur le facteur 0,825. J'ai vérifié dans motor.c que l'amplitude fondamentale de la table de PWM est de 923,8 pour une demi-période de 840. Cela donne m = 1,1 × D, donc 0,75 × 1,1 = 0,825. La formule est correcte pour un entraînement sinusoïdal sans pertes.
+
+Le temps mort peut fausser le ratio à duty faible. Il est de 120 ticks, soit 1,9 µs sur une période de 52,5 µs. Il retire environ 0,09 à m, ce qui représente environ 20 % de la tension à duty 100 et environ 10 % à duty 200. Ma précision de 10 à 15 % n'était donc pas valable à duty bas. Le vrai r est une constante du matériel. Mesure-le à plusieurs duties (60, 100, 140, 180) : la version dont la valeur reste la plus plate est la bonne. Si sf_r_dt_x10 est stable, c'est elle. Les pertes (Rds(on), diodes, batterie qui s'affaisse) restent hors modèle.
+----------------------------
+J'ai refait le test 3 avec les slow filter et en appliquant mieux la roue contre le trainer (sans doute moins de variations de couple). Voici les résultats
+battery current target testing 2A
+duty cycle testing 100 
+sf_id_x10 -110/-140
+sf_iq_x10 400/500
+sf_imean_x10 400/500
+sf_imag_x10 620/640
+sf_imag_over_imean_x100 140/160
+sf_id_over_iq_x1000 -250/-370
+
+sf_psi_x10 104/180
+sf_idc_x100 17/22
+sf_duty_x1000 390
+sf_lead_x10 80
+sf_phi_x10 -60/-100
+
+sf_r_x10 0
+sf_r_cos_x10 0
+sf_r_dt_x10 0
+sf_id_sigma_x10 260/263
+sf_iq_sigma_x10 361/365
+sf_phase_sum_rms_x10 326
+
+erps 65/67
+
+A noter que ui8_motor_enabled reste à 1 même après avoir mis current target et duty à 0 (et que le moteur se soit bien arrêté)
+
+
+-------- j'ai ajouté tous les sf dans uc probe (écran slow filtering)
+pour la phase 4, il faut
+- mettre une charge max sur le vélo ( à noter que la résistance est fortement dépendante de la vitesse de rotation donc à basse vitesse il n'est pas possible d'augmenter réellement la résistance)
+- augmenter current target testing à 5A (pour avoir un courant plus fort)
+- noter les variables sf des duty target de 100 140 et 180. 
+duty cycle testing 100 140 180
+sf_id_x10 -233 -585 -1081
+sf_iq_x10 1150 1350 1300
+sf_imean_x10 1180 1480 1680
+sf_imag_x10 1290 1570 1730
+sf_imag_over_imean_x100 108 106 104
+sf_id_over_iq_x1000 -200 -430 -845
+
+sf_psi_x10 112 233 400
+sf_idc_x100 92 209 349
+sf_duty_x1000 394 547 703
+sf_lead_x10 79 115 152
+sf_phi_x10 -33 -115 -252
+
+sf_r_x10 417 317 280
+sf_r_cos_x10 410 312 270
+sf_r_dt_x10 325 264 239
+sf_id_sigma_x10 283 295 280
+sf_iq_sigma_x10 447 434 376
+sf_phase_sum_rms_x10 280 280 330
+
+erps 62 93 124
+amperage multi 1 2 3.4A (à 0.5 A près car peu précis)
+
