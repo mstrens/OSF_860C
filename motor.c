@@ -224,7 +224,14 @@ typedef union __attribute__((aligned(4))) {
     uint32_t raw;           // accès 32 bits atomique
 } hall_sample_t;
 volatile hall_sample_t hall_irq_sample;   // mis à jour dans ISR HALL
-volatile bool hall_event_pending = false; // flag lu dans ISR PWM
+// A new Hall event is detected with a sequence number stored in the byte 'flags' of the same 32 bits word as the timestamp and the pattern:
+// - the POSIF irq increments ui8_hall_seq_irq and writes the whole word in one atomic 32 bits store;
+// - ISR0 reads the word once (atomic) and compares its sequence number with the last one it processed (ui8_hall_seq_isr0).
+// Each variable is written by one single interrupt only, so there is no flag to clear and no race (the former boolean flag could lose an event if the Hall irq
+// occured between the reading of the sample and the clearing of the flag in ISR0). The cost in the interrupts is lower than with the flag.
+static uint8_t ui8_hall_seq_irq = 0;   // written only by POSIF0_0_IRQHandler
+static uint8_t ui8_hall_seq_isr0 = 0;  // written only by CCU80_0_IRQHandler (ISR0)
+volatile uint16_t debug_hall_events_missed = 0; // number of Hall events overwritten before ISR0 could process them (should stay 0)
 
 // Hall positions in Q8.8
 // Position rotorique in Q8.8 et vitesse en Q16.16
@@ -577,9 +584,9 @@ __RAM_FUNC void POSIF0_0_IRQHandler(){
 
     s.ticks   =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // Capture time stamp 
     s.pattern = read_hall_pattern() ;// capture hall pattern
+    s.flags   = ++ui8_hall_seq_irq; // sequence number: ISR0 detects a new event when it differs from the last one it processed
     // Écriture atomique unique sur 32 bits
     hall_irq_sample.raw = s.raw;
-    hall_event_pending = true; // juste un flag
 }
 
 // +++++++++++++    to calibrate ++++++++++++++++
@@ -687,9 +694,13 @@ void capture_3_phase_current_offset(){  // called by main
             //    VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
             //    VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL); 
             // tests on Id Iq shows that Iu=I1, Iv= I2, Iw=I3 for this setting of alias !!!!!
-        uint32_t I1 = VADC_I1_GROUP->RESD[VADC_I1_RESULT_REG]&0x0FFF; // IW is first measured current based on set up in ISR0
-        uint32_t I2 = VADC_I2_GROUP->RESD[VADC_I2_RESULT_REG]&0x0FFF; // IV is second one
-        uint32_t I3 = VADC_I3_GROUP->RESD[VADC_I3_RESULT_REG]&0x0FFF; // IU is third one 
+        // I1, I2, I3 = results of the 1st, 2nd and 3rd conversion (alias set in adc.c; the alias switch in ISR0 is commented out).
+        // With the names of the alias macros the 1st conversion is IW, the 2nd IV and the 3rd IU (see the 'default' case of the old alias switch in ISR0),
+        // BUT tests on Id/Iq showed that the firmware must use Iu = I1, Iv = I2, Iw = I3 (permutation 0, with cordic_offset = 128; see ISR1).
+        // So these names are the firmware convention, not the physical names: do NOT rename or reorder them without testing Id/Iq again and recalculating cordic_offset.
+        uint32_t I1 = VADC_I1_GROUP->RESD[VADC_I1_RESULT_REG]&0x0FFF; // used as Iu
+        uint32_t I2 = VADC_I2_GROUP->RESD[VADC_I2_RESULT_REG]&0x0FFF; // used as Iv
+        uint32_t I3 = VADC_I3_GROUP->RESD[VADC_I3_RESULT_REG]&0x0FFF; // used as Iw
         debug_I1 = I1; debug_I2 = I2; debug_I3 = I3;   
         // Read Iu ADC bias and apply filter
         //uint32_t Iu = ((uint32_t)(XMC_VADC_GROUP_GetResult(VADC_I1_GROUP , VADC_I1_RESULT_REG ) & 0x0FFF)) << 10 ; // << 10 to increase accuracy
@@ -810,8 +821,8 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     
     // read irq data before reading current time stamp (to be sure that time now follow the ISR timestamp)
     hall_sample_t hall_isr_sample_local;
-    bool hall_event_pending_local = hall_event_pending;
-    hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits)
+    hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits): timestamp, pattern and sequence number are consistent
+    bool hall_event_pending_local = (hall_isr_sample_local.flags != ui8_hall_seq_isr0);
         
     // The currents sampled in this PWM cycle (ADC at mid point) were produced by the compare values loaded at the last valley,
     // i.e. computed in the previous ISR0. So the phase to exclude in ISR1 is the one flagged by the previous ISR0.
@@ -826,7 +837,6 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     //uint16_t curr_ticks = (uint16_t)(XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW));
     //uint8_t curr_pattern = ui8_curr_hall_pattern;
     //hall_sample_t hs_local = hall_irq_sample;     // lecture atomique
-    //bool hall_pending = hall_event_pending;
 
     if (motor_just_starting) {  // is true at first run and at each motor_enable
         motor_just_starting = false;
@@ -840,8 +850,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
     }
 
-    if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
-        hall_event_pending = false; // reset flag localement
+    if (hall_event_pending_local) { // a new hall pattern occured (sequence number changed in hall ISR)
+        uint8_t ui8_hall_events = (uint8_t) (hall_isr_sample_local.flags - ui8_hall_seq_isr0); // 1 normally
+        if (ui8_hall_events > 1) debug_hall_events_missed += (uint16_t) (ui8_hall_events - 1); // only possible with 2 Hall events within one PWM period (glitch)
+        ui8_hall_seq_isr0 = hall_isr_sample_local.flags;
         // split hall ISR data (pattern & timestamp)
         uint16_t ui16_curr_hall_ticks = hall_isr_sample_local.ticks; // Extraction from ISR
         ui8_curr_hall_pattern_local = hall_isr_sample_local.pattern;  

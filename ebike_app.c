@@ -948,7 +948,7 @@ static void apply_torque_assist(void)
 		if (ui16_adc_pedal_torque_delta > 160) ui16_adc_pedal_torque_delta = 160; // safety check
 		uint8_t assist_current_0 = adc_assist_current_lut[0][ui16_adc_pedal_torque_delta];
 		if (ui8_riding_mode == HYBRID_ASSIST_MODE) {      // for hybrid mode, we use the max of the 2 assist level given by the adc_asssit_current_lut[][]
-			uint8_t assist_current_1 = adc_assist_current_lut[0][ui16_adc_pedal_torque_delta];
+			uint8_t assist_current_1 = adc_assist_current_lut[1][ui16_adc_pedal_torque_delta]; // lut 1 = hybrid torque parameter (filled in decode_assist_parameter(..., 1))
 			if (assist_current_1 > assist_current_0) assist_current_0 = assist_current_1;
 		}	 
 		uint16_t ui16_adc_battery_current_target_torque_assist = ((uint16_t)assist_current_0 * (uint16_t) ui8_adc_battery_current_max) >> 8; // convert torque to ADC	current	
@@ -1597,11 +1597,12 @@ static void calc_cadence(void)
     // !!!warning if PWM_CYCLES_SECOND > 21845
 	// * 3 because 60 sec in 1 min and 20 magnetic in one pedal rotation
     if (ui16_cadence_sensor_ticks_temp > 0U) {
-        ui8_pedal_cadence_RPM = (uint8_t)((PWM_CYCLES_SECOND * 3U) / ui16_cadence_sensor_ticks_temp);
-		
-		if (ui8_pedal_cadence_RPM > 120) {
-			ui8_pedal_cadence_RPM = 120;
+        // compute on 32 bits and clamp BEFORE the cast to 8 bits (a result > 255, e.g. for a very short interval due to a glitch, would wrap instead of being clamped)
+        uint32_t ui32_pedal_cadence_RPM = (PWM_CYCLES_SECOND * 3U) / ui16_cadence_sensor_ticks_temp;
+		if (ui32_pedal_cadence_RPM > 120U) {
+			ui32_pedal_cadence_RPM = 120U;
 		}
+		ui8_pedal_cadence_RPM = (uint8_t) ui32_pedal_cadence_RPM;
 	}
 	else {
         ui8_pedal_cadence_RPM = 0;
@@ -3043,7 +3044,11 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// pedal torque range (Right ADC8 - Right ADC1, weight=max)
 		ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
-		ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range; //  / 2 * 100
+		// a range of 0 (corrupted configuration) is rejected later (range < 50 => ui8_pedal_torque_parameters_error); here we only avoid a division by 0:
+		// in that case the previous value is kept (this variable is not used elsewhere)
+		if (ui16_adc_pedal_torque_range > 0U) {
+			ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range; //  / 2 * 100
+		}
 		
 		// pedal torque range target max
 		//ui16_adc_pedal_torque_range_target_max = (ADC_TORQUE_SENSOR_RANGE_TARGET_MIN

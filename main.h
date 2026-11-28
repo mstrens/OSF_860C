@@ -122,6 +122,13 @@
 #define THROTTLE_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT	(uint8_t)(PWM_CYCLES_SECOND/78)  // 244
 #define THROTTLE_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN		(uint8_t)(PWM_CYCLES_SECOND/390) //48
 
+
+// The ramp constants above are stored in uint8_t: they must stay in 1..255, otherwise they wrap silently
+// (e.g. PWM_CYCLES_SECOND/78 would be 256 = 0 for a PWM frequency of 19968 Hz or more)
+#if ((PWM_CYCLES_SECOND / 78) > 255) || ((PWM_CYCLES_SECOND / 1953) < 1)
+#error "PWM_CYCLES_SECOND is out of the range supported by the uint8_t duty cycle ramp constants (see main.h)"
+#endif
+
 // motor max speed | for TSDZ2 29 points for the sinewave at max speed (less than PWM_CYCLES_SECOND/29)
 //#define MOTOR_OVER_SPEED_ERPS	((PWM_CYCLES_SECOND/29) < 650 ?  (PWM_CYCLES_SECOND/29) : 650) 
 // 19000 cycles/sec /29 = 656 cycle/sec ; 1 cycle is 55 usec ; so 1 electric rotation = 29*55 = 1595 usec

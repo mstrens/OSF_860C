@@ -374,6 +374,10 @@ void SysTick_Handler(void) {
                  // lead angle should varies by about 3° = 750 q8_8 units for a delta of 45 ADC steps
                  //                           45 = between 10 and 55 ADC current 10 bits
 
+// Id and Iq are summed on ID_IQ_COUNTER values in the PWM interrupt and divided here with a shift (a division in SysTick is avoided on purpose)
+#define ID_IQ_LOG2 (6)   // 2^6 = 64 = ID_IQ_COUNTER
+_Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_COUNTER: the average of Id and Iq would be wrong");
+
 // Field weakening via lead angle extension (controlled by display FW toggle)
 #define FW_DUTY_TARGET          250    // ~98% duty: FW aims to keep PWM at this level
 #define FW_LEAD_MAX_DEGREE      10     // max FW offset in degrees
@@ -714,18 +718,17 @@ void update_lead_angle(void)
     int32_t Iq_filt = 0;
     
     // Here we calculate Id and Iq filtered (based on process in ISR0 or ISR 1) that are used for optimisation of lead angle based on Id
+    // No need to mask the interrupts: the PWM interrupt adds to the sums only while ui8_id_iq_counter is not 0 and this code runs only when it is 0.
+    // The sums are cleared BEFORE the counter is reloaded (these variables are volatile so the stores stay in this order); the counter is written last.
     if ( ui8_id_iq_counter == 0 ){
-        uint32_t primask = __get_PRIMASK();
-        __disable_irq();
-        Id_filt = i32_id_sum >> 6;
-        Iq_filt = i32_iq_sum >> 6;
+        Id_filt = i32_id_sum >> ID_IQ_LOG2;
+        Iq_filt = i32_iq_sum >> ID_IQ_LOG2;
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
         i32_id_sum = 0;
         i32_iq_sum = 0;
-        ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter
-        __set_PRIMASK(primask);
+        ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter (must stay the last write: it restarts the accumulation in the PWM interrupt)
     }
 
     // ----------------------
@@ -894,13 +897,16 @@ void update_duty_cycle(void){
         ui16_g_duty_cycle = 0;
         return;
     }
+    
     if(duty_limit_active) {
-        ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3 ; // reduce duty_cycle by 1/8
+        // reduce duty_cycle by about 1/8, and at least by 1: when duty < 8, (duty >> 3) is 0 and the duty would never reach 0
+        if (ui16_g_duty_cycle > 0) ui16_g_duty_cycle -= (ui16_g_duty_cycle >> 3) + 1;
         debug_duty_limit_active_cnt++;
         return;
-    }     
-    
+    } 
+
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
+            || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))  // target 0: go down to exactly 0
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
             || (ui16_adc_motor_phase_current >  ui16_adc_motor_phase_current_max)               // motor phase is to high
     //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
