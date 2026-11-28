@@ -788,7 +788,7 @@ void update_lead_angle(void)
 
     // Add FW offset and the manual offset (test) to total, with absolute cap (and never below 0)
     i32_lead_total_q8_8 += fw_lead_offset_q8_8;
-    i32_lead_total_q8_8 += ((int32_t) i16_lead_manual_offset_x10 * 65536) / 3600; // 0.1 degree -> Q8.8 (360 degrees = 65536)
+    i32_lead_total_q8_8 += (((int32_t) i16_lead_manual_offset_x10) * 4660) >> 8; // 0.1 degree -> units of 360/65536 degree (4660/256 = 65536/3600)
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
     #if (DEBUG_SLOW_FILTERS == (1))

@@ -630,7 +630,7 @@ void hall_calibrate(){
         }    
         // --- Calcul des angles Q16 (0..65536 = 360°) ---
         int32_t offset =  24<<8;
-        int16_t accum_angle = offset; // 24 to match current tabel 
+        uint32_t accum_angle = (uint32_t) offset; // 24 to match current tabel ; 32 bits because the sum reaches 65536 + offset (it overflowed in an int16_t; the casts to uint16_t hid it)
         for (int i = 0; i < 6; i++) {
             // sector_angle[i] proportionnel à avg_duration[i] / total_duration
             sector_angle[i] = (uint16_t)((avg_duration[i] * 65536u) / total_duration);
@@ -638,9 +638,9 @@ void hall_calibrate(){
             accum_angle += sector_angle[i];
         }
         // --- Corriger le dernier secteur pour compenser arrondi ---
-        if (accum_angle != (65536u + offset))  {
-            int32_t diff = 65536u + offset - accum_angle;
-            sector_angle[5] = (uint16_t)((int32_t) sector_angle[5] + diff);
+        if (accum_angle != (65536u + (uint32_t) offset))  {
+            uint32_t diff = 65536u + (uint32_t) offset - accum_angle; // lost by the integer divisions (0 to 5)
+            sector_angle[5] = (uint16_t)((uint32_t) sector_angle[5] + diff);
         }
         // fast copy in table used by iSR
         for (int i = 0; i < 6; i++) {
@@ -689,7 +689,11 @@ void capture_3_phase_current_offset(){  // called by main
     if (debug_cap_state == 3) debug_noise_analyze_step(); else if (debug_cap_state == 4) debug_cap_replay_step(); else debug_noise_analyze_reset(); // capture done in irq1: the means and covariances are computed here in small steps (not in the irq)
     #endif
     // first when motor is not running, update adc bias
-    if (ui8_motor_enabled == 0) {
+    // (but not during BIAS_CAPTURE_DELAY_MS after the motor was disabled: the currents of the windings are still decaying)
+    #define BIAS_CAPTURE_DELAY_MS 50
+    static uint32_t ui32_last_motor_enabled_ms = 0;
+    if (ui8_motor_enabled != 0) ui32_last_motor_enabled_ms = ui32_ms_counter;
+    if ((ui8_motor_enabled == 0) && ((ui32_ms_counter - ui32_last_motor_enabled_ms) >= BIAS_CAPTURE_DELAY_MS)) {
             //ADC sequences - Iw -> Iv -> Iu  = default sequence set in ISR0
             //    VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
             //    VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL); 
@@ -1507,6 +1511,11 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
 
 
     // get result of division
+    // the divider needs about 32 clocks: normally the result is already ready here, the bounded wait is just a safety
+    #ifndef MATH_DIVST_BSY_Msk
+    #define MATH_DIVST_BSY_Msk (1UL)
+    #endif
+    for (uint8_t ui8_wait = 0; ((MATH->DIVST & MATH_DIVST_BSY_Msk) != 0U) && (ui8_wait < 64U); ui8_wait++) { }
     uint32_t inverse_dt_us_q16 = ((uint32_t) MATH->QUOT);
     uint32_t ui32_hall_step_q8_24 = ((uint32_t) ui16_angle_between_2_hall_fronts_q8_8) * inverse_dt_us_q16 ; // q24 to keep precision during cumul at low speed
     

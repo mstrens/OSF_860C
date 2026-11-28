@@ -173,3 +173,38 @@ sf_phase_sum_rms_x10 280 280 330
 erps 62 93 124
 amperage multi 1 2 3.4A (à 0.5 A près car peu précis)
 
+-------------- prochaine étape :
+Étape 4b, ratio comptes/A : 
+à duty 140, faites varier la charge (Idc de 1 à plus de 4 A) 
+	en notant sf_r et sf_r_dt. 
+Puis à courant constant (par exemple 2 A), variez le duty.
+ Cherchez un plateau de r ; vous devriez trouver environ 25 comptes/A (ou une autre valeur)
+
+Avec duty target testing = 140 et un courant de l'ordre de 4A, faire varier lead_offset pour minimiser r (donnera le ratio des phase current
+
+
+
+
+
+---------------- à la fin retirer/commenter tous les debugs
+- exploiter le code avec les cadences inversées pour mettre à jour torque offset (toujours ou seulement si erreur de couple?)
+- revoir les codes qui sont bloquant et ceux qui devraient permettre de continuer
+- mettre à jour readme pour expliquer les paramètres qui ne servent plus comme startboot (peut être déjà fait?)
+- vérifier en roulant si la correction automatiqe de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
+- faut il encore avoir un check sur un phase current basé sur IDc/duty si la mesure des Iu,Iv,Iw est correcte-
+- faut il activer l'interupt hardware (isr) is idc est trop élevé
+- si on garde une table pour lead angle l'initialiser dans main au lieu de systick (et ne pas utiliser de float -  gain de flash surtout?)
+• Le problème : Bien que init_lead_tables() ne soit appelée qu'une fois au démarrage, la présence de tableaux const float lead_base_deg[] et de calculs flottants (0.5f, 4.474f) force l'éditeur de liens ARM GCC à inclure les routines d'émulation flottante logicielle (__aeabi_fmul, __aeabi_fadd, __aeabi_f2uiz) en Flash, ce qui consomme facilement 1,5 à 3 Ko sur vos 32 Ko.
+• La correction : Remplacez lead_base_deg[] par un tableau pré-calculé en Q8.8 (const uint16_t lead_base_q8_8[]) et utilisez des constantes entières pour HALL_VELOCITY_RATIO (ex. 4581 >> 10 au lieu de 4.474f).
+
+- à examiner une remarque de google ia:
+
+Double emploi et risque de désynchronisation sur ui8_adc_throttle_assist
+
+• Le problème : Dans apply_throttle() (ebike_app.c), ui8_adc_throttle_assist est calculé, utilisé pour modifier ui8_adc_battery_current_target, puis remis à 0 tout à la fin de la fonction (ui8_adc_throttle_assist = 0;). Or, dans ebike_control_motor() (appelée avant apply_throttle()), vous testez && (!ui8_adc_throttle_assist) pour activer le Field Weakening. Comme il est toujours remis à 0 à la fin du cycle précédent, cette condition est toujours vraie, même quand l'accélérateur est actif !
+• La correction : Supprimez la remise à zéro à la fin de apply_throttle() et réinitialisez ui8_adc_throttle_assist = 0; uniquement au début de ebike_control_motor() (avec les autres variables de contrôle).
+
+- se poser la question de savoir s'il faut un check sur le cas où le moteur tournerait encore après un timeout quand certaines données (current/duty?) sont à 0 comme cela est fait dans le version vlcd5 et qui donne l'erreur 9 je pense.
+
+
+Redemander à claude ia les corrections restant à faire (il y en avient des mineures au début, il y a eu aussi des suggestions qui avaient été reportées à plus tard - non tranchées)

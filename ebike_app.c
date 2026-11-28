@@ -381,7 +381,10 @@ void ebike_app_controller(void) // is called every 25ms by main()
     ui8_battery_current_filtered_x5 = (uint8_t)(((uint16_t) ui8_adc_battery_current_filtered * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
 	
 	// Calculate filtered Motor Current (Ampx5)
-    ui8_motor_current_filtered_x5 = (uint8_t)(((uint16_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+    {   // saturate at 255 (the phase current estimate can be large at very low duty cycle; a cast to 8 bits would wrap around)
+        uint32_t ui32_motor_current_x5 = ((uint32_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20U;
+        ui8_motor_current_filtered_x5 = (ui32_motor_current_x5 > 255U) ? 255U : (uint8_t) ui32_motor_current_x5;
+    }
 	
 	// prepare pedal torque to be used
 	uint8_t ui8_pas_active_now = ui8_pas_active; // save the value from systick ISR
@@ -534,9 +537,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		ui8_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT;     // 194 = low acceleration
 		ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT;  // 73 = low deceleration
 		// set current target to the testing value and check with max
-		ui8_adc_battery_current_target = (uint16_t) ui8_battery_current_target_testing *100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-		if (ui8_adc_battery_current_target > ADC_10_BIT_BATTERY_CURRENT_MAX)
-				ui8_adc_battery_current_target = ADC_10_BIT_BATTERY_CURRENT_MAX;
+		{   // compute on 16 bits and clamp BEFORE storing in the 8 bits variable (else a target of 41 A or more wraps around)
+			uint16_t ui16_target_testing = ((uint16_t) ui8_battery_current_target_testing * 100U) / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+			if (ui16_target_testing > ADC_10_BIT_BATTERY_CURRENT_MAX) ui16_target_testing = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			ui8_adc_battery_current_target = (uint8_t) ui16_target_testing;
+		}
 		// in case of error, force current target to 0 to avoid that motor starts again (with code for motor enable)
 		// todo : added by mstrens change ui8_system_state because 860c uses another field
 		if(	ui8_m_system_state )  {
@@ -592,10 +597,18 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 
 	// only for 860C version (strange!)
 	// Check battery voltage if lower than shutdown value (safety)
+	// ui16_adc_voltage is a single unfiltered sample: the shutdown needs VOLTAGE_SHUTDOWN_DELAY_COUNT successive checks (4 x 25 msec) below the threshold
+	#define VOLTAGE_SHUTDOWN_DELAY_COUNT 4
+	static uint8_t ui8_voltage_shutdown_count = 0;
 	if ((ui16_adc_voltage < ui16_adc_voltage_shutdown)
 	  &&(ui8_m_motor_init_state == MOTOR_INIT_OK)) {
-		ui8_m_system_state |= ERROR_FATAL; // Undervoltage
-		ui8_voltage_shutdown_flag = 1;
+		if (ui8_voltage_shutdown_count < VOLTAGE_SHUTDOWN_DELAY_COUNT) ui8_voltage_shutdown_count++;
+		if (ui8_voltage_shutdown_count >= VOLTAGE_SHUTDOWN_DELAY_COUNT) {
+			ui8_m_system_state |= ERROR_FATAL; // Undervoltage
+			ui8_voltage_shutdown_flag = 1;
+		}
+	} else {
+		ui8_voltage_shutdown_count = 0;
 	}
 	
 	// Check battery Over-current (read current here in case PWM interrupt for some error was disabled)
