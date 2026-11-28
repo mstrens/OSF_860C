@@ -948,7 +948,7 @@ static void apply_torque_assist(void)
 		if (ui16_adc_pedal_torque_delta > 160) ui16_adc_pedal_torque_delta = 160; // safety check
 		uint8_t assist_current_0 = adc_assist_current_lut[0][ui16_adc_pedal_torque_delta];
 		if (ui8_riding_mode == HYBRID_ASSIST_MODE) {      // for hybrid mode, we use the max of the 2 assist level given by the adc_asssit_current_lut[][]
-			uint8_t assist_current_1 = adc_assist_current_lut[0][ui16_adc_pedal_torque_delta];
+			uint8_t assist_current_1 = adc_assist_current_lut[1][ui16_adc_pedal_torque_delta];
 			if (assist_current_1 > assist_current_0) assist_current_0 = assist_current_1;
 		}	 
 		uint16_t ui16_adc_battery_current_target_torque_assist = ((uint16_t)assist_current_0 * (uint16_t) ui8_adc_battery_current_max) >> 8; // convert torque to ADC	current	
