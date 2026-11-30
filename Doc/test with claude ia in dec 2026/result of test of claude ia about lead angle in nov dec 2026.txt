@@ -286,6 +286,37 @@ Comme toute la série de tests précédents a été faite sans redémarrer le mo
 La synchronisation entre les 2 est sans doute possible mais il faut faire attention au fait que quand on fait motor disable, on arrete les timers pwm mais pas celui du torque.
 Si on resynchronise à chaque motor enable, il faut faire attention à ne pas laisser l'impulsion de 2,5us durer plus longtemps pour ne pas griller le transistor de commande de la bobine d'induction.
 
+----------------------- test de la version qui mesure les décalage de hall et de la variation de cordic avec duty.
+J'ai testé avec les modifications pour mesurer la latence hall.
+Premièrement, l'index doit être mis sur 1 et non 3 pour avoir des mesures consistantes
+Avec cet index, debug hall latency max us est 2.
+Dans l'array je constate par exemple que s'il y a 60000 cas à l'index 0 (0/1 us), il y en a environ 60 à l'index 1 (2-3us). 
+Il y a probablement nettement plus que 1/1000 de cas avec une latence de 1us que de 0us).
+NB : dans motor.c, j'ai mis DEBUG_HALL_LATENCY à 0 pour supprimer ce debugging et j'ai mis debug_hall_cap_index = 1.
+J'avais pour ce test DEBUG_SLOW_FILTERS à 1 et je l'ai laissé car c'est utile pour la suite des tests. Cela a peut être eu pour effet d'avoir plus de latence.
+Question: peut on supprimer la latence en lisant la capture au lieu du timer. Je suppose que cette amélioration n'a pas d'inconvénient.
+
+Par ailleurs, j'ai refais des tests pour voir la variation de cordic_offset en fonction du duty.
+Il était très difficile de trouver le lead manuel offset qui minimisait IMean. La plage de réglage était très grande. Je me suis donc basé sur id presque =0.
+Voici les 2 mesures faites:
+duty 110
+erps 73
+courant IDc environ 2A
+Id minimum avec lead manual offset = 50
+phy = 0 avec cordic = 158
+
+Second test avec un autre duty et une charge adaptée pour avoir vaguement le même amperage IDC
+duty 180
+erps = 140
+courant Idc environ 2,4A
+Id min (56) avec lead manual offset = -20
+phy = -26 avec cordic 158
+phy = 0 avec cordic 156.
+
+Comme cordic ne changeait pas beaucoup, je n'ai pas essayé de changer I16_park_comp.
+
+
+
 
 
 sf_id_x10 
@@ -344,24 +375,3 @@ Pour une formule du lead de base, que penser de K0 + K1*erps + k2*Id + k3*arcsin
 ou bien K0 + arctang(k1*erps) + arcsin(k4*erps*Iq/(D*Vbat))
 
 
-
-J'ai fait le test de redémarrage (en utilisant le brake) à plusieurs reprises.
-Souvent le phase sum rms est à 300 mais lors de certains redémarrages il est de l'ordre de 100.
-Il semble donc bien y avoir une relation avec la synchronisation des 2 timers.
-
-Je propose de ne pas encore implémenter une nouvelle formule pour le lead de base.
-Ne serait-il pas mieux en priorité de faire en sorte que la correction automatique fonctionne.
-Cela permettrait de relever le lead total optimal pour diverses conditions sans devoir modifier le lead manuel (ce qui n'est possible que sur le trainer avec ucprobe).
-On pourrait alors chercher un moyen de logger quelques paramètres via le port uart pour avoir plusieurs points de références en situation réelle (vélo sur la route) ce qui permettrait d'ajuster les paramètres d'une autre formule pour le lead de base.
-Si tu es d'accord avec cette approche, je propose notamment:
-- de réduire le bruit sur Iu,Iv,Iw si tu juges cela utile
-- adapter peut être les protections compte tenu de ce que l'on sait sur les courant de phase. Par ailleurs, est-il encore utile d'avoir une sécurité sur un courant de phase calculé par IDC/D.
-- de savoir si le cordic_offset = 158 est correct. Il semble varier avec le duty (la charge variant aussi du fait du home trainer). Je ne sais pas si des mesures sans charge (à vide)ont du sens compte tenu des faibles courants. Peut être tester avec i16_park_comp_x16.
-- tester les forts duty (à vide je suppose).
-- tester la correction automatique.
-As tu d'autres propositions? Je te laisse proposer l'ordre de priorité.
-
-A ce stade, je voudrais aussi que:
-- tu fasses un résumé détaillé que je puisse t'envoyer pour continuer le projet dans une autre discussion.
-- tu dises quels sont les fichiers à te retransmettre dans cette nouvelle discussion. Si cela permet d'avoir plus de temps de réflexion, je peux transmettre seulement le minimum et fournir les autres seulement quand ils deviennent utiles.
-- tu proposes le plan des prochaines étapes en utilisant déjà les sf_xxx. Au besoin dis quelles variables supplémentaires devraient éventuellement monitorées dans uc_probe.

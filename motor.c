@@ -213,6 +213,13 @@ uint16_t ui16_sector_angle_q8_8[NB_SECTORS] = {  // values are ovewritten at the
 };
 
 
+// ---- diagnostic du couplage entre PWM capteur de couple (50 kHz) et VADC (19 kHz) ----
+#define DEBUG_TORQUE_PHASE (1) // 1 = capture la phase du timer couple au démarrage PWM; 0 = désactivé
+#if (DEBUG_TORQUE_PHASE == (1))
+volatile uint16_t debug_torque_phase_at_start = 0; // valeur du timer PWM_TORQUE_TIMER_HW (0..1279) juste avant GSC80
+#endif
+
+
 
 // use in hall irq to capture pattern and timestamp
 typedef union __attribute__((aligned(4))) {
@@ -468,6 +475,7 @@ volatile uint32_t debug_isr0_timer_end = 0;
 volatile uint32_t ui32_adc_conversion_gr0 = 0;  
 volatile uint32_t ui32_adc_conversion_gr1 = 0;
 
+ 
 
 //+++++++++++++++  for cadence (and torque when spider logic is used)
 // new wheel and cadence variables : moved to systick.c
@@ -583,9 +591,9 @@ __STATIC_INLINE uint8_t read_hall_pattern(void)
 // Latency = (time read by software in the irq) - (hardware captured time) : irq entry + the time the interrupts were masked (e.g. by a division) + higher priority irq.
 // Use with ucProbe: look at debug_hall_cap_cv[0..3] and debug_hall_latency_* ; if the latency is large (about a Hall sector) or random,
 // change debug_hall_cap_index (0..3) to the register that follows the software time stamp, or the event 0 is not the Hall event.
-#define DEBUG_HALL_LATENCY (1) // 1 = measure the latency; set to 0 in normal use
+#define DEBUG_HALL_LATENCY (0) // 1 = measure the latency; set to 0 in normal use
 #if (DEBUG_HALL_LATENCY == (1))
-volatile uint8_t debug_hall_cap_index = 3;        // capture register compared with the software time stamp (0..3)
+volatile uint8_t debug_hall_cap_index = 1;        // capture register compared with the software time stamp (0..3); tests showed that it is register at index 1 that is used for capture
 volatile uint16_t debug_hall_cap_cv[4];           // raw capture registers (16 bits) read at the last Hall event
 volatile uint16_t debug_hall_latency_last_us = 0; // last latency in usec (timer ticks are 1 usec)
 volatile uint16_t debug_hall_latency_max_us = 0;  // maximum latency since the last reset: write 0 with ucProbe to reset
@@ -1220,20 +1228,30 @@ void pmsm_foc_disable_inverter(void){
   }
 */  
 
+
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;   
-    // one solution to activate is to generate an event that starts all timers in a synchronized way
-    // Enable Global Start Control CCU80  in a synchronized way
+    motor_just_starting = true;
+
+    #if (DEBUG_TORQUE_PHASE == (1))
+    // Capture atomique de la phase du timer couple juste avant le front GSC80 (qui remet les 4 CCU8 à 0)
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    debug_torque_phase_at_start = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
     XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
     XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+    __set_PRIMASK(primask);
+    #else
+    // Enable Global Start Control CCU80 in a synchronized way
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+    #endif
+
     uint32_t retry_start_counter = 10;
     while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0)){ // to be sure it is running
         XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
         XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
     }
-    // Note if we want to use one slice U, V or W to trigger VADC, we should activate the GPIO; see note for disable
 }
-
 
 void motor_disable_pwm(void) {
     // we stop and clear the 3 timers that control motor PWM
