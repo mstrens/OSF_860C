@@ -297,15 +297,21 @@ void SysTick_Handler(void) {
     ui16_adc_voltage = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_VDC_RESULT_REG ) & 0x0FFF) >> 2; // battery gr1 ch6 result 6
 
     //      5) get ui16_g_motor_phase_current (used to reduced duty cycle in systick and to get an error in ebike_app.c)
-    if (ui16_g_duty_cycle > 0) {
-        // calculate phase current.
-        if (ui16_g_duty_cycle > (2<<8)) {
-            ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_filtered) << 8)) / (ui16_g_duty_cycle >> 8);
+    // The limit in update_duty_cycle() is checked by motor_phase_current_too_high() without division; this value is only used for the display (ebike_app.c, every 25 msec),
+    // so the division is done only every 25 msec (the hardware divider masks the interrupts for about 1 usec).
+    static uint8_t ui8_phase_current_div = 0;
+    if (++ui8_phase_current_div >= 25) {
+        ui8_phase_current_div = 0;
+        if (ui16_g_duty_cycle > 0) {
+            // calculate phase current.
+            if (ui16_g_duty_cycle > (2<<8)) {
+                ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_filtered) << 8)) / (ui16_g_duty_cycle >> 8);
+            } else {
+                ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_filtered;
+            }
         } else {
-            ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_filtered;
+            ui16_adc_motor_phase_current = 0;
         }
-    } else {
-        ui16_adc_motor_phase_current = 0;
     }
 
     //     6) get brake state-
@@ -788,7 +794,7 @@ void update_lead_angle(void)
 
     // Add FW offset and the manual offset (test) to total, with absolute cap (and never below 0)
     i32_lead_total_q8_8 += fw_lead_offset_q8_8;
-    i32_lead_total_q8_8 += (((int32_t) i16_lead_manual_offset_x10) * 4660) >> 8; // 0.1 degree -> units of 360/65536 degree (4660/256 = 65536/3600)
+    i32_lead_total_q8_8 += (((int32_t) i16_lead_manual_offset_x10) * 4660) >> 8; // 0.1 degree -> units of 360/65536 degree (4660/256 = 65536/3600); no division
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
     #if (DEBUG_SLOW_FILTERS == (1))
@@ -878,6 +884,17 @@ uint16_t ui16_fw_hall_counter_offset = 0;
 
 uint32_t debug_duty_limit_active_cnt = 0;
 
+// Same result as (phase current > ui16_adc_motor_phase_current_max) with phase current = (Idc << 8) / (duty >> 8) (integer division), but without division:
+// floor(A / d) > M  <=>  A >= (M + 1) * d.  For a duty <= 2 the phase current is the battery current; for a duty of 0 it is 0.
+static uint8_t motor_phase_current_too_high(void) {
+    uint16_t ui16_duty = ui16_g_duty_cycle;
+    uint32_t ui32_idc = ui8_adc_battery_current_filtered;
+    uint32_t ui32_max = ui16_adc_motor_phase_current_max;
+    if (ui16_duty == 0) return 0;
+    if (ui16_duty <= (2<<8)) return (ui32_idc > ui32_max) ? 1 : 0;
+    return ((ui32_idc << 8) >= ((ui32_max + 1U) * (uint32_t) (ui16_duty >> 8))) ? 1 : 0;
+}
+
 void update_duty_cycle(void){
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
@@ -908,7 +925,7 @@ void update_duty_cycle(void){
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
             || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))  // target 0: go down to exactly 0
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
-            || (ui16_adc_motor_phase_current >  ui16_adc_motor_phase_current_max)               // motor phase is to high
+            || motor_phase_current_too_high()                                                  // motor phase is to high
     //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)

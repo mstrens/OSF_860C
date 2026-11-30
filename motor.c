@@ -443,7 +443,7 @@ int32_t volatile debug_angle;
 int32_t volatile debug_va ; // to debug
 int32_t volatile debug_vb ; // to debug
 int32_t volatile debug_vc ;  // to debug
-uint8_t cordic_offset =128;
+uint8_t cordic_offset =158;
 int32_t debug_id_accum = 0;
 int32_t debug_iq_accum = 0;
 uint8_t debug_id_filter = 6;
@@ -578,6 +578,20 @@ __STATIC_INLINE uint8_t read_hall_pattern(void)
     return pattern;
 }
 
+// ---- diagnostic of the latency of the Hall irq (read only: it does not change the behavior; costs about 20 cycles in the Hall irq) ----
+// The timer HALL_SPEED_TIMER is configured in capture mode on event 0. If this event is the Hall change, the capture registers hold the exact time of the event.
+// Latency = (time read by software in the irq) - (hardware captured time) : irq entry + the time the interrupts were masked (e.g. by a division) + higher priority irq.
+// Use with ucProbe: look at debug_hall_cap_cv[0..3] and debug_hall_latency_* ; if the latency is large (about a Hall sector) or random,
+// change debug_hall_cap_index (0..3) to the register that follows the software time stamp, or the event 0 is not the Hall event.
+#define DEBUG_HALL_LATENCY (1) // 1 = measure the latency; set to 0 in normal use
+#if (DEBUG_HALL_LATENCY == (1))
+volatile uint8_t debug_hall_cap_index = 3;        // capture register compared with the software time stamp (0..3)
+volatile uint16_t debug_hall_cap_cv[4];           // raw capture registers (16 bits) read at the last Hall event
+volatile uint16_t debug_hall_latency_last_us = 0; // last latency in usec (timer ticks are 1 usec)
+volatile uint16_t debug_hall_latency_max_us = 0;  // maximum latency since the last reset: write 0 with ucProbe to reset
+volatile uint32_t debug_hall_latency_bins[4];     // number of events with a latency of 0-1, 2-3, 4-7, 8 or more usec (the last bin also receives a wrong capture register)
+#endif
+
 // this irq callback occurs when posif detects a new pattern 
 __RAM_FUNC void POSIF0_0_IRQHandler(){
     hall_sample_t s;
@@ -587,6 +601,15 @@ __RAM_FUNC void POSIF0_0_IRQHandler(){
     s.flags   = ++ui8_hall_seq_irq; // sequence number: ISR0 detects a new event when it differs from the last one it processed
     // Écriture atomique unique sur 32 bits
     hall_irq_sample.raw = s.raw;
+    #if (DEBUG_HALL_LATENCY == (1))
+    {   // after the publication of the sample, so that the diagnostic never delays the data used by ISR0
+        for (uint8_t ui8_i = 0; ui8_i < 4; ui8_i++) debug_hall_cap_cv[ui8_i] = (uint16_t) XMC_CCU4_SLICE_GetCaptureRegisterValue(HALL_SPEED_TIMER_HW, ui8_i);
+        uint16_t ui16_latency = (uint16_t) (s.ticks - debug_hall_cap_cv[debug_hall_cap_index & 3U]);
+        debug_hall_latency_last_us = ui16_latency;
+        if (ui16_latency > debug_hall_latency_max_us) debug_hall_latency_max_us = ui16_latency;
+        debug_hall_latency_bins[(ui16_latency < 2U) ? 0U : ((ui16_latency < 4U) ? 1U : ((ui16_latency < 8U) ? 2U : 3U))]++;
+    }
+    #endif
 }
 
 // +++++++++++++    to calibrate ++++++++++++++++
