@@ -1239,7 +1239,49 @@ void pmsm_foc_disable_inverter(void){
   }
 */  
 
+// ADC measures are nosy due to a 20V pulse of 2,5usec from torque sensor.
+// this noise can be reduced when the CCU8 timers (including slice 3 for VADC) start in some timer windows.
+// this solution avoid to stop the torque sensor timer and/or to change his frequency
+// Plage calme validée expérimentalement (0..1279 ticks) : 1200..1240 correspond au plateau sf_phase_sum ~ 85-100
+#define TORQUE_SYNC_MIN_TICKS   (1200U)
+#define TORQUE_SYNC_MAX_TICKS   (1240U)
 
+volatile uint32_t debug_pwm_start_retry_cnt = 0; // compteur pour vérifier si le retry de démarrage CCU8 est utilisé
+
+void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    motor_just_starting = true;
+
+    // 1) Attente non bloquante pour les IRQ (~20 us max) jusqu'à entrer dans la fenêtre calme
+    uint32_t timeout = 2000U;
+    uint16_t torque_ticks;
+    do {
+        torque_ticks = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
+    } while (((torque_ticks < TORQUE_SYNC_MIN_TICKS) || (torque_ticks > TORQUE_SYNC_MAX_TICKS)) && (--timeout > 0U));
+
+    // 2) Masquage des IRQ uniquement pour l'instant critique du déclenchement (< 0.5 us)
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    torque_ticks = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+    __set_PRIMASK(primask);
+
+    #if (DEBUG_TORQUE_PHASE == (1))
+    debug_torque_phase_at_start = torque_ticks;
+    #endif
+
+    // 3) Vérification du démarrage des slices CCU80 avec compteur de diagnostic
+    uint32_t retry_start_counter = 10;
+    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
+        debug_pwm_start_retry_cnt++;
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        retry_start_counter--;
+    }
+}
+
+
+/* ancien code dans lequel il n'y avait pas de synchronisation du redémarrage des timers CCU8 avec le timer du capteur de couple
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
     motor_just_starting = true;
 
@@ -1263,6 +1305,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
         XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
     }
 }
+*/
 
 void motor_disable_pwm(void) {
     // we stop and clear the 3 timers that control motor PWM

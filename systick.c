@@ -541,6 +541,10 @@ volatile int32_t sf_lead_corr_x10 = 0;      // automatic lead correction in 0.1 
 volatile int32_t sf_erps_x10 = 0;           // filtered erps x 10
 volatile int32_t sf_psi_inst_min_x10 = 0;   // min of the instantaneous psi (64-sample average, not filtered) since sf_reset, 0.1 degree
 volatile int32_t sf_psi_inst_max_x10 = 0;   // max of the same
+volatile int32_t sf_lead_inst_min_x10 = 0;  // min of the total lead (instantaneous, 0.1 degree) since sf_reset: shows the hunting of the regulator
+volatile int32_t sf_lead_inst_max_x10 = 0;
+volatile int32_t sf_lead_corr_min_x10 = 0;  // min of the automatic lead correction (instantaneous, 0.1 degree) since sf_reset
+volatile int32_t sf_lead_corr_max_x10 = 0;  // max of the same: +-70 = saturated at MAX_LEAD_CORR_DEGREE = 7
 
 #define SF_MIN_IQ_X10        20             // below 2 counts of Iq the angle and the ratio Id/Iq are not computed
 #define SF_IDC_MIN_X100      30             // below 0.3 A the ratio counts/A is not computed
@@ -625,6 +629,11 @@ static void update_slow_filters(void)
         acc_erps_q8 = i32_erps * 256;
         sf_psi_inst_min_x10 = 9999;                            // show 9999 / -9999 until the first sample
         sf_psi_inst_max_x10 = -9999;
+        sf_lead_inst_min_x10 = 9999;
+        sf_lead_inst_max_x10 = -9999;
+        sf_lead_corr_min_x10 = 9999;
+        sf_lead_corr_max_x10 = -9999;
+                
         initialized = 1;
         sf_reset = 0;
     } else {
@@ -663,6 +672,10 @@ static void update_slow_filters(void)
     sf_duty_x1000 = (int32_t) ((ui32_duty16 * 1000u) >> 16);
     int32_t i32_m_x1000 = (int32_t) ((ui32_duty16 * (uint32_t) SF_M_PER_D_X1000) >> 16);
     sf_lead_x10 = (int32_t) ((ui32_lead16 * 225u) >> 12);      // x 3600 / 65536
+    if (sf_lead_x10 < sf_lead_inst_min_x10) sf_lead_inst_min_x10 = sf_lead_x10;
+    if (sf_lead_x10 > sf_lead_inst_max_x10) sf_lead_inst_max_x10 = sf_lead_x10;
+    if (sf_lead_corr_x10 < sf_lead_corr_min_x10) sf_lead_corr_min_x10 = sf_lead_corr_x10;
+    if (sf_lead_corr_x10 > sf_lead_corr_max_x10) sf_lead_corr_max_x10 = sf_lead_corr_x10;
     sf_phi_x10 = sf_lead_x10 - sf_psi_x10;
 
     // cos(lead), linear interpolation in the table (0..45 degrees)
