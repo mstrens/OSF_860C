@@ -296,6 +296,39 @@ NB : dans motor.c, j'ai mis DEBUG_HALL_LATENCY à 0 pour supprimer ce debugging 
 J'avais pour ce test DEBUG_SLOW_FILTERS à 1 et je l'ai laissé car c'est utile pour la suite des tests. Cela a peut être eu pour effet d'avoir plus de latence.
 Question: peut on supprimer la latence en lisant la capture au lieu du timer. Je suppose que cette amélioration n'a pas d'inconvénient.
 
+Rs: un patch a été installé pour toujours lire la capture (et non relire le timer ce qui devrait éviter la latence due aux divisions même si elle était acceptable.
+
+--------------------- tests pour vérifier la relation entre le bruit sur Iuvw et le déphasage des timer PWM et capteur de couple.
+
+voici les mesures.
+J'appliquais le frein pour arrêter le moteur. J'essayais de noter ADC Bias U, V et W tant que le frein était appliqué. Je relachais le frein, le moteur démarrait et je notais sf_phase_sum_rms et debug_torque_phase_at start.
+ A noter que je mesurais les ADC bias u v w avant d'appliquer le frein varie légèrement quand le frein est appliqué. Ex adc bias Iu varie entre 2029 et 2033, Iv 2039/2042, Iw 2030/2032.
+Peut être aurait il fallu noter valeurs après démarrage. Elles sont alors fixes.
+Après avoir noté les ADC bias pour les premières mesures, j'ai cessé de le faire car elles semblaient identiques (difficile à dire suite aux variations).
+Voici donc sf_phase sum rms et debug torque phase at start
+310/330 925
+85/91 563
+79/90 7
+275/290 991
+310/330 759
+275/305 941
+310/325 125
+275/290 713
+80/85 275
+83/88 1223
+95/110 1211
+275/295 367
+310/320 1179
+275/300 923
+270/290 495
+
+Après ces tests, j'ai aussi refait 2 tests pour avoir debug_Iuvw quand sf_phase sum rms valait repectivement environ 100 et environ 300.
+Quand sf_phase sum rms = 100, debug_Iuvw varie de -150 à 150 (difficile à lire car varie 3 X par sec)
+Quand sf_phase sum rms = 300, debug_Iuvw varie de -400 à 400 (difficile à lire car varie 3 X par sec)
+
+
+------------------------------ test de cordic_offset ---------------
+
 Par ailleurs, j'ai refais des tests pour voir la variation de cordic_offset en fonction du duty.
 Il était très difficile de trouver le lead manuel offset qui minimisait IMean. La plage de réglage était très grande. Je me suis donc basé sur id presque =0.
 Voici les 2 mesures faites:
@@ -315,7 +348,12 @@ phy = 0 avec cordic 156.
 
 Comme cordic ne changeait pas beaucoup, je n'ai pas essayé de changer I16_park_comp.
 
-
+--------------- test en activant la correction automatique du lead angle ----------
+Mettre MAX_LEAD_CORR_DEGREE = 7
+ui8_lead_corr_enable = 1
+FW_LEAD_MAX_DEGREE = 0 (au lieu de 10 pour être sur de désactiver le FW
+Faire les essais à environ 2 A, à duty 100, 140 et 180, et enfin à 220
+Relever erps, sf_lead, sf_psi, sf_id, sf_r, sf_idc et lead_corr.
 
 
 
@@ -354,6 +392,7 @@ erps
 - vérifier en roulant si la correction automatiqe de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
 - faut il encore avoir un check sur un phase current basé sur IDc/duty si la mesure des Iu,Iv,Iw est correcte-
 - faut il activer l'interupt hardware (isr) is idc est trop élevé
+- remettre FW_LEAD_MAX_DEGREE à 10 si on veut pouvoir faire fonctionner le Feed forwarding.
 - si on garde une table pour lead angle l'initialiser dans main au lieu de systick (et ne pas utiliser de float -  gain de flash surtout?)
 • Le problème : Bien que init_lead_tables() ne soit appelée qu'une fois au démarrage, la présence de tableaux const float lead_base_deg[] et de calculs flottants (0.5f, 4.474f) force l'éditeur de liens ARM GCC à inclure les routines d'émulation flottante logicielle (__aeabi_fmul, __aeabi_fadd, __aeabi_f2uiz) en Flash, ce qui consomme facilement 1,5 à 3 Ko sur vos 32 Ko.
 • La correction : Remplacez lead_base_deg[] par un tableau pré-calculé en Q8.8 (const uint16_t lead_base_q8_8[]) et utilisez des constantes entières pour HALL_VELOCITY_RATIO (ex. 4581 >> 10 au lieu de 4.474f).
@@ -375,3 +414,4 @@ Pour une formule du lead de base, que penser de K0 + K1*erps + k2*Id + k3*arcsin
 ou bien K0 + arctang(k1*erps) + arcsin(k4*erps*Iq/(D*Vbat))
 
 
+-----------------------

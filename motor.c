@@ -214,7 +214,7 @@ uint16_t ui16_sector_angle_q8_8[NB_SECTORS] = {  // values are ovewritten at the
 
 
 // ---- diagnostic du couplage entre PWM capteur de couple (50 kHz) et VADC (19 kHz) ----
-#define DEBUG_TORQUE_PHASE (1) // 1 = capture la phase du timer couple au démarrage PWM; 0 = désactivé
+#define DEBUG_TORQUE_PHASE (0) // 1 = capture la phase du timer couple au démarrage PWM; 0 = désactivé
 #if (DEBUG_TORQUE_PHASE == (1))
 volatile uint16_t debug_torque_phase_at_start = 0; // valeur du timer PWM_TORQUE_TIMER_HW (0..1279) juste avant GSC80
 #endif
@@ -600,24 +600,35 @@ volatile uint16_t debug_hall_latency_max_us = 0;  // maximum latency since the l
 volatile uint32_t debug_hall_latency_bins[4];     // number of events with a latency of 0-1, 2-3, 4-7, 8 or more usec (the last bin also receives a wrong capture register)
 #endif
 
+#define HALL_CAPTURE_INDEX (1U) // capture register that holds the timer value at the last Hall edge (validated by DEBUG_HALL_LATENCY)
 // this irq callback occurs when posif detects a new pattern 
 __RAM_FUNC void POSIF0_0_IRQHandler(){
     hall_sample_t s;
 
-    s.ticks   =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // Capture time stamp 
+    //s.ticks   =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW); // Capture time stamp 
+    s.ticks   = (uint16_t) XMC_CCU4_SLICE_GetCaptureRegisterValue(HALL_SPEED_TIMER_HW, HALL_CAPTURE_INDEX); // hardware time stamp of the edge 
     s.pattern = read_hall_pattern() ;// capture hall pattern
     s.flags   = ++ui8_hall_seq_irq; // sequence number: ISR0 detects a new event when it differs from the last one it processed
     // Écriture atomique unique sur 32 bits
     hall_irq_sample.raw = s.raw;
     #if (DEBUG_HALL_LATENCY == (1))
-    {   // after the publication of the sample, so that the diagnostic never delays the data used by ISR0
-        for (uint8_t ui8_i = 0; ui8_i < 4; ui8_i++) debug_hall_cap_cv[ui8_i] = (uint16_t) XMC_CCU4_SLICE_GetCaptureRegisterValue(HALL_SPEED_TIMER_HW, ui8_i);
-        uint16_t ui16_latency = (uint16_t) (s.ticks - debug_hall_cap_cv[debug_hall_cap_index & 3U]);
-        debug_hall_latency_last_us = ui16_latency;
-        if (ui16_latency > debug_hall_latency_max_us) debug_hall_latency_max_us = ui16_latency;
-        debug_hall_latency_bins[(ui16_latency < 2U) ? 0U : ((ui16_latency < 4U) ? 1U : ((ui16_latency < 8U) ? 2U : 3U))]++;
-    }
+     {   // after the publication of the sample, so that the diagnostic never delays the data used by ISR0
+         uint16_t ui16_now = (uint16_t) XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
+         uint16_t ui16_latency = (uint16_t) (ui16_now - s.ticks); // now = ISR entry latency + publication time
+         debug_hall_latency_last_us = ui16_latency;
+         if (ui16_latency > debug_hall_latency_max_us) debug_hall_latency_max_us = ui16_latency;
+         debug_hall_latency_bins[(ui16_latency < 2U) ? 0U : ((ui16_latency < 4U) ? 1U : ((ui16_latency < 8U) ? 2U : 3U))]++;
+     } 
     #endif
+//    #if (DEBUG_HALL_LATENCY == (1))
+//    {   // after the publication of the sample, so that the diagnostic never delays the data used by ISR0
+//        for (uint8_t ui8_i = 0; ui8_i < 4; ui8_i++) debug_hall_cap_cv[ui8_i] = (uint16_t) XMC_CCU4_SLICE_GetCaptureRegisterValue(HALL_SPEED_TIMER_HW, ui8_i);
+//        uint16_t ui16_latency = (uint16_t) (s.ticks - debug_hall_cap_cv[debug_hall_cap_index & 3U]);
+//        debug_hall_latency_last_us = ui16_latency;
+//        if (ui16_latency > debug_hall_latency_max_us) debug_hall_latency_max_us = ui16_latency;
+//        debug_hall_latency_bins[(ui16_latency < 2U) ? 0U : ((ui16_latency < 4U) ? 1U : ((ui16_latency < 8U) ? 2U : 3U))]++;
+//    }
+//    #endif
 }
 
 // +++++++++++++    to calibrate ++++++++++++++++

@@ -366,7 +366,7 @@ void SysTick_Handler(void) {
 
 #define LEAD_STEP_MIN_DEGREE  (0.01)       // finer steps near optimum (was 0.02)
 #define LEAD_STEP_MAX_DEGREE  (0.08)       // reduced slew rate: 16°/s vs 70°/s (was 0.35)
-#define MAX_LEAD_CORR_DEGREE  (0)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
+#define MAX_LEAD_CORR_DEGREE  (7)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
 
 #define LOW_SPEED_RPM        (200)       // below this speed, lead angle is set on 0
 #define SPEED_FILTER_A_Q15   (30000)  // coeff IIR vitesse (α≈0.9)
@@ -386,7 +386,7 @@ _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_
 
 // Field weakening via lead angle extension (controlled by display FW toggle)
 #define FW_DUTY_TARGET          250    // ~98% duty: FW aims to keep PWM at this level
-#define FW_LEAD_MAX_DEGREE      10     // max FW offset in degrees
+#define FW_LEAD_MAX_DEGREE      0     // max FW offset in degrees ; set to 0 for debugging without FW; reset to e.g. 10° to activate
 #define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick
 #define LEAD_TOTAL_MAX_DEGREE   45     // absolute max total lead angle
 
@@ -435,7 +435,7 @@ uint16_t ui16_lead_total_q8_8 = 0;
 
 // ---- test aids (change them with ucProbe) ----
 // to restore after debug to 1 to enable lead automatic correction
-volatile uint8_t ui8_lead_corr_enable = 0;          // 0 = automatic lead correction disabled (the correction is forced to 0)
+volatile uint8_t ui8_lead_corr_enable = 1;          // 0 = automatic lead correction disabled (the correction is forced to 0)
 volatile int16_t i16_lead_manual_offset_x10 = 0;    // manual lead offset in 0.1 degree, added to the total lead (to sweep the lead at steady speed); keep 0 in normal use
 
 // ---------------------------------------------------
@@ -686,7 +686,7 @@ static void update_slow_filters(void)
 #endif // DEBUG_SLOW_FILTERS
 
 // ---------------------------------------------------
-// Boucle systick 1kHz
+// call in Boucle systick 1kHz but process is really done only at 200Hz (so there is enough time to get the sum of 64 measures done in ISR1 ) 
 // ---------------------------------------------------
 void update_lead_angle(void)
 {
@@ -720,46 +720,40 @@ void update_lead_angle(void)
     if (ui16_lead_base_total_q8_8 > (25<<8))ui16_lead_base_total_q8_8 = (25<<8); // do not exceed 25*360 /256 = 35°
 
     // lead correction based on Id (taking care of Iq and speed)
-    int32_t Id_filt = 0;
-    int32_t Iq_filt = 0;
-    
+    int32_t Id_effective = 0; // stays 0 (no correction step) when no new measurement is available
+    int32_t abs_Iq = 1;       // used by the step computation below (only when Id_effective != 0)
+        
     // Here we calculate Id and Iq filtered (based on process in ISR0 or ISR 1) that are used for optimisation of lead angle based on Id
     // No need to mask the interrupts: the PWM interrupt adds to the sums only while ui8_id_iq_counter is not 0 and this code runs only when it is 0.
     // The sums are cleared BEFORE the counter is reloaded (these variables are volatile so the stores stay in this order); the counter is written last.
     if ( ui8_id_iq_counter == 0 ){
-        Id_filt = i32_id_sum >> ID_IQ_LOG2;
-        Iq_filt = i32_iq_sum >> ID_IQ_LOG2;
+        int32_t Id_filt = i32_id_sum >> ID_IQ_LOG2;
+        int32_t Iq_filt = i32_iq_sum >> ID_IQ_LOG2;
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
         i32_id_sum = 0;
         i32_iq_sum = 0;
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter (must stay the last write: it restarts the accumulation in the PWM interrupt)
+
+        // Adaptive deadband and hysteresis: updated only with a real new measurement
+        int32_t abs_Id = (Id_filt < 0) ? -Id_filt : Id_filt;
+        abs_Iq = (Iq_filt < 0) ? -Iq_filt : Iq_filt;
+        if (abs_Iq < 1) abs_Iq = 1; // protection
+        int32_t Trel = (abs_Iq * K_REL_Q15) >> 15; // = 5% of Iq
+        int32_t T = (Trel > IDABS_DEFAULT) ? Trel : IDABS_DEFAULT;
+        int32_t T_low = (last_deadband == 0) ? T : ((last_deadband * HYST_FACTOR_Q15) >> 15);
+        if (T > last_deadband)
+            last_deadband = T;
+        else if (abs_Id < T_low)
+            last_deadband = T;
+        Id_effective = (abs_Id < last_deadband) ? 0 : Id_filt;
     }
-
-    // ----------------------
-    // Deadband adaptatif
-    // ----------------------
-    int32_t abs_Id = (Id_filt < 0) ? -Id_filt : Id_filt;
-    int32_t abs_Iq = (Iq_filt < 0) ? -Iq_filt : Iq_filt;
-    if (abs_Iq < 1) abs_Iq = 1; // protection
-
-    int32_t Trel = (abs_Iq * K_REL_Q15) >> 15; // = 5% of Iq
-    int32_t T = (Trel > IDABS_DEFAULT) ? Trel : IDABS_DEFAULT; // Use 5% of Iq when this is bigger than default (100) 
-
-    // apply hysteresis
-    int32_t T_low = (last_deadband == 0) ? T : ((last_deadband * HYST_FACTOR_Q15) >> 15);
-    if (T > last_deadband)
-        last_deadband = T;
-    else if (abs_Id < T_low)
-        last_deadband = T;
-
-    int32_t Id_effective = (abs_Id < last_deadband) ? 0 : Id_filt; // use Id_filter (or 0 when within deadband and hysteresis)
-
+    
     // Reset du correctif si vitesse trop basse
     if ((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)) {
         lead_corr_q8_8 = 0;
-    } else if (Id_effective != 0) {
+    } else if ((Id_effective != 0) && (fw_lead_offset_q8_8 == 0)) { // test on fw_lead_offset_q8_0 == 0 freeze the correction when FW applies
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
         if (step_q15 > (1 << 15)) step_q15 = (1 << 15); // ratio |Id/Iq| capped at 1.0 (avoid int32 overflow; step is clamped to max anyway)
@@ -770,7 +764,7 @@ void update_lead_angle(void)
         else
             lead_corr_q8_8 -= step;
         // clamp correction 
-        lead_corr_q8_8 = clamp32(lead_corr_q8_8, -MAX_LEAD_CORR_Q8_8, MAX_LEAD_CORR_Q8_8); // max = -10° + 10°
+        lead_corr_q8_8 = clamp32(lead_corr_q8_8, -MAX_LEAD_CORR_Q8_8, MAX_LEAD_CORR_Q8_8); // max = -7° + 7°
     }
     
     ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8;
