@@ -355,7 +355,21 @@ FW_LEAD_MAX_DEGREE = 0 (au lieu de 10 pour être sur de désactiver le FW
 Faire les essais à environ 2 A, à duty 100, 140 et 180, et enfin à 220
 Relever erps, sf_lead, sf_psi, sf_id, sf_r, sf_idc et lead_corr.
 
+duty 100 140 180
+erps
+sf_id_x10
 
+sf_psi_x10
+sf_idc
+sf_lead_x10
+
+sf_r_x10
+
+lead_corr
+
+
+----------------------------------------
+lead_manual_offset
 
 sf_id_x10 
 sf_iq_x10 

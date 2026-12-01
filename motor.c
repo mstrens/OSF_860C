@@ -1623,13 +1623,14 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
 /* ---------------- Accessors ---------------- */
 inline uint16_t pll_get_angle_q8_8(void) { return g_pll_phase_q8_8; }
 
-//  rpm 	erps	us/rotation	us/transition	step_q8_24  velocity_q8_8X1024  PWM/transition
-//  100	   7	     150000	        25000	   1507006           447               475,0
-//  500	  33	      30000	         5000	   7535030          2237                95,0
-// 3000	 200	       5000	          833	  45210182         13422                15,8
-// 4700	 313	       3191	          532	  70829285         21027                10,1
-// 6000	 400	       2500	          417	  90420364         26844                 7,9
+//  rpm 	erps	us/rotation	us/transition	step_q8_24  velocity_q8_8X1024  PWM/transition cadence
+//  100	   7	     150000	        25000	   1507006           447               475,0        2,63
+//  500	  33	      30000	         5000	   7535030          2237                95,0       13,15
+// 3000	 200	       5000	          833	  45210182         13422                15,8       78,95
+// 4700	 313	       3191	          532	  70829285         21027                10,1      123,68 
+// 6000	 400	       2500	          417	  90420364         26844                 7,9      157,89
 
+// ratio between cadence and rpm (when motor run and pedaling): rpm = 38 * cadence
 // Ratios:  to convert, multiply by 
 // step => rpm       0,00006635673344    = 4453  >> 26 (first >> 10 then * then >> 16)
 // step => erps      0,000004423782229   = 1187  >> 28 (first >> 12 then * then >> 16)
