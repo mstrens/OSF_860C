@@ -219,8 +219,6 @@ uint16_t ui16_sector_angle_q8_8[NB_SECTORS] = {  // values are ovewritten at the
 volatile uint16_t debug_torque_phase_at_start = 0; // valeur du timer PWM_TORQUE_TIMER_HW (0..1279) juste avant GSC80
 #endif
 
-
-
 // use in hall irq to capture pattern and timestamp
 typedef union __attribute__((aligned(4))) {
     struct {
@@ -444,6 +442,9 @@ static void debug_cap_replay_step(void) {
     if (++ui16_rep >= CAP_LEN) ui16_rep = 0;
 }
 #endif
+
+
+
 int32_t volatile debug_Ialpha;
 int32_t volatile debug_Ibeta;
 int32_t volatile debug_angle;
@@ -475,7 +476,18 @@ volatile uint32_t debug_isr0_timer_end = 0;
 volatile uint32_t ui32_adc_conversion_gr0 = 0;  
 volatile uint32_t ui32_adc_conversion_gr1 = 0;
 
- 
+// to debug noise on VADC iu I-iv iw after motor restart
+#define DEBUG_VADC_ALIGN (1)
+#if (DEBUG_VADC_ALIGN == (1))
+#define DBG_N 4
+volatile uint32_t dbg_pre_g0_q0r0, dbg_pre_g1_q0r0;   // état des files juste avant le GSC
+volatile uint16_t dbg_pre_slice3;                      // compteur du slice 3 juste avant le GSC
+volatile uint32_t dbg_g0_q0r0[DBG_N], dbg_g1_q0r0[DBG_N];
+volatile uint32_t dbg_g0_qbur0[DBG_N], dbg_g1_qbur0[DBG_N];
+volatile uint8_t  dbg_cnt = DBG_N;   // = DBG_N : capture terminée / figée
+volatile uint8_t  dbg_vf[DBG_N];     // bit0=I1, bit1=I2, bit2=I3 : 1 = résultat frais
+
+#endif 
 
 //+++++++++++++++  for cadence (and torque when spider logic is used)
 // new wheel and cadence variables : moved to systick.c
@@ -1074,9 +1086,28 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
                        (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );
 
     // ---- 1) phase currents (ADC 12 bits; synchronous conversions done at the PWM mid point) ----
-    uint16_t I1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG]&0X0FFF; // first conversion = G1 ch 0
-    uint16_t I2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG]&0X0FFF; // second conversion = G0 ch 0
-    uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
+//    uint16_t I1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG]&0X0FFF; // first conversion = G1 ch 0
+//    uint16_t I2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG]&0X0FFF; // second conversion = G0 ch 0
+//    uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
+    uint32_t r1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG];
+    uint32_t r2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG];
+    uint32_t r3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG];
+    uint16_t I1 = r1 & 0X0FFF; // first conversion = G1 ch 0
+    uint16_t I2 = r2 & 0X0FFF; // second conversion = G0 ch 0
+    uint16_t I3 = r3 & 0X0FFF; // third conversion = G1 ch 1
+
+
+    #if (DEBUG_VADC_ALIGN == (1))
+    if (dbg_cnt < DBG_N) {
+        dbg_vf[dbg_cnt] = (uint8_t)(((r1 >> 31) & 1U) | (((r2 >> 31) & 1U) << 1) | (((r3 >> 31) & 1U) << 2));
+        dbg_g0_q0r0[dbg_cnt]  = VADC_G0->Q0R0;
+        dbg_g1_q0r0[dbg_cnt]  = VADC_G1->Q0R0;
+        dbg_g0_qbur0[dbg_cnt] = VADC_G0->QBUR0;
+        dbg_g1_qbur0[dbg_cnt] = VADC_G1->QBUR0;
+        dbg_cnt++;
+    }
+    #endif
+    
     // Permutation 0: Iu = I1, Iv = I2, Iw = I3 (this requires cordic_offset = 128; other permutations need another offset)
     // minus the bias (12 bits), then x8 to get 15 bits (the common mode error does not matter: Clarke removes it)
     int32_t i32_Iu = ((int32_t)I1 - (int32_t)ADC_Bias_Iu) * 8;
@@ -1247,16 +1278,135 @@ void pmsm_foc_disable_inverter(void){
 #define TORQUE_SYNC_MAX_TICKS   (1240U)
 
 volatile uint32_t debug_pwm_start_retry_cnt = 0; // compteur pour vérifier si le retry de démarrage CCU8 est utilisé
+uint16_t torque_sync_min_ticks = TORQUE_SYNC_MIN_TICKS ;
+uint16_t torque_sync_max_ticks = TORQUE_SYNC_MAX_TICKS ;
 
+
+void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    motor_just_starting = true;
+    // for debugging count the number of restart
+    static uint8_t debug_motor_enable_cnt = 0;
+    debug_motor_enable_cnt++;
+    #if (DEBUG_VADC_ALIGN == (1))
+    dbg_pre_g0_q0r0 = VADC_G0->Q0R0;
+    dbg_pre_g1_q0r0 = VADC_G1->Q0R0;
+    dbg_pre_slice3  = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+
+    #endif
+    // Enable Global Start Control CCU80 in a synchronized way
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+
+    #if (DEBUG_VADC_ALIGN == (1))
+    dbg_cnt = 0;   // réarme la capture : les 4 prochains ISR1 sont enregistrés
+    #endif
+
+    uint32_t retry_start_counter = 10;
+    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0)){ // to be sure it is running
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        retry_start_counter--;
+    }
+}
+
+/*
+#define DEBUG_VADC_QUEUE (1) // should be always 1 if this reduce the noise.
+void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    motor_just_starting = true;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    #if (DEBUG_VADC_QUEUE == (1))
+    // 1) Vider les files G0 et G1 et annuler toute conversion en attente (FLUSH + CEV)
+    VADC_G1->QMR0 = (VADC_G1->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
+    VADC_G0->QMR0 = (VADC_G0->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
+
+    // 2) Recharger les 3 entrées de la file esclave G0 (I2=ch0, I4=ch1, Torque=ch7)
+    // IMPORTANT : ne PAS activer ENGT sur G0 car G0 est esclave synchrone de G1
+    VADC_G0->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G0->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G0->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+
+    // 3) Recharger les 4 entrées de la file maître G1 (I1=ch0 avec EXT, I3=ch1, Pot=ch7, Vdc=ch6)
+    VADC_G1->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk | VADC_G_QINR0_EXTR_Msk;
+    VADC_G1->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G1->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G1->QINR0 = (6U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+
+    // 4) Réactiver le gating UNIQUEMENT sur le maître G1 (jamais sur l'esclave G0)
+    VADC_G1->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
+    #endif
+
+    // 5) Démarrage synchrone des 4 timers CCU80 (le 1er trigger SR3 arrivera 26 us plus tard)
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+
+    __set_PRIMASK(primask);
+
+    uint32_t retry_start_counter = 10;
+    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        retry_start_counter--;
+    }
+}
+*/
+
+/*
+void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    motor_just_starting = true;
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    #if (DEBUG_VADC_QUEUE == (1))
+    // 1) Vider les files G0 et G1 et annuler toute conversion en attente (FLUSH + CEV)
+    VADC_G1->QMR0 = (VADC_G1->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
+    VADC_G0->QMR0 = (VADC_G0->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
+
+    // 2) Recharger les 3 entrées de la file esclave G0 (I2=ch0, I4=ch1, Torque=ch7)
+    VADC_G0->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G0->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G0->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+
+    // 3) Recharger les 4 entrées de la file maître G1 (I1=ch0 avec EXT, I3=ch1, Pot=ch7, Vdc=ch6)
+    VADC_G1->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk | VADC_G_QINR0_EXTR_Msk;
+    VADC_G1->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G1->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+    VADC_G1->QINR0 = (6U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
+
+    // 4) Réactiver le gating des deux files (ENGT = 1 : conversion autorisée sur trigger)
+    VADC_G0->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
+    VADC_G1->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
+    #endif
+
+    // 5) Démarrage synchrone des 4 timers CCU80 (le 1er trigger SR3 arrivera 26 us plus tard)
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+
+    __set_PRIMASK(primask);
+
+    uint32_t retry_start_counter = 10;
+    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        retry_start_counter--;
+    }
+}
+*/
+
+
+/* test avec resynchronisation que ne donne pas de résulat
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
     motor_just_starting = true;
 
     // 1) Attente non bloquante pour les IRQ (~20 us max) jusqu'à entrer dans la fenêtre calme
     uint32_t timeout = 2000U;
-    uint16_t torque_ticks;
+    static uint16_t torque_ticks;
     do {
         torque_ticks = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
-    } while (((torque_ticks < TORQUE_SYNC_MIN_TICKS) || (torque_ticks > TORQUE_SYNC_MAX_TICKS)) && (--timeout > 0U));
+    } while (((torque_ticks < torque_sync_min_ticks) || (torque_ticks > torque_sync_max_ticks)) && (--timeout > 0U));
 
     // 2) Masquage des IRQ uniquement pour l'instant critique du déclenchement (< 0.5 us)
     uint32_t primask = __get_PRIMASK();
@@ -1279,7 +1429,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
         retry_start_counter--;
     }
 }
-
+*/
 
 /* ancien code dans lequel il n'y avait pas de synchronisation du redémarrage des timers CCU8 avec le timer du capteur de couple
 void motor_enable_pwm(void) { //set posif with current position & restart the timers

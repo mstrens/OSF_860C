@@ -509,7 +509,7 @@ extern volatile int32_t debug_Iuvw;                             // motor.c (Iu+I
 extern uint32_t ui32_adc_battery_current_15b;                   // motor.c (Idc, 15 bits units: 1 unit = 0.005 A)
 
 // ---- settings (change them with ucProbe) ----
-volatile uint8_t  sf_filter_shift = 7;      // IIR time constant = 5 ms * 2^shift (7 -> 0.64 s, 8 -> 1.3 s, 10 -> 5 s); allowed 1..10; settling time = about 3 time constants
+volatile uint8_t  sf_filter_shift = 10;      // IIR time constant = 5 ms * 2^shift (7 -> 0.64 s, 8 -> 1.3 s, 10 -> 5 s); allowed 1..10; settling time = about 3 time constants
 volatile uint8_t  sf_reset = 0;             // write 1 to restart the filters from the present values (e.g. just after a change of lead offset, cordic offset, duty...)
 volatile int16_t  sf_idc_offset_15b = 0;    // Idc zero offset subtracted before filtering (15 bits units, 1 unit = 0.005 A); 0 = none
 
@@ -546,6 +546,12 @@ volatile int32_t sf_lead_inst_max_x10 = 0;
 volatile int32_t sf_lead_corr_min_x10 = 0;  // min of the automatic lead correction (instantaneous, 0.1 degree) since sf_reset
 volatile int32_t sf_lead_corr_max_x10 = 0;  // max of the same: +-70 = saturated at MAX_LEAD_CORR_DEGREE = 7
 
+volatile int32_t sf_phase_sum_mean_x10;   // moyenne signée de Iu+Iv+Iw, en unités ADC x 10
+
+volatile int32_t sf_iu_sigma_x10, sf_iv_sigma_x10, sf_iw_sigma_x10;   // écart-type par phase, comptes x 10
+volatile int32_t sf_iu_mean_x10,  sf_iv_mean_x10,  sf_iw_mean_x10;    // moyenne par phase, comptes x 10
+
+
 #define SF_MIN_IQ_X10        20             // below 2 counts of Iq the angle and the ratio Id/Iq are not computed
 #define SF_IDC_MIN_X100      30             // below 0.3 A the ratio counts/A is not computed
 #define SF_M_PER_D_X1000     1100           // fundamental of the PWM table (923.8) / 840 = 1.0998 : m = 1.1 x D (m = peak phase voltage / (Vdc/2))
@@ -567,6 +573,13 @@ static uint32_t sf_isqrt(uint32_t v)        // integer square root (no floating 
         bit >>= 2;
     }
     return res;
+}
+
+static int32_t sf_sigma_x10(int32_t acc2_q4, int32_t acc1_q4)
+{
+    int32_t var_q4 = acc2_q4 - ((acc1_q4 * acc1_q4) >> 4);   // comptes² x 16
+    if (var_q4 < 0) var_q4 = 0;
+    return (int32_t) sf_isqrt(((uint32_t) var_q4 * 25u) >> 2);
 }
 
 // atan(num/den) in 0.1 degree, num >= 0, den > 0; result 0..900 (error about 0.3 degree at worst)
@@ -592,6 +605,11 @@ static void update_slow_filters(void)
     static int32_t acc_idc_q8 = 0;                             // 15 bits units x 256
     static int32_t acc_idvar = 0, acc_iqvar = 0;               // counts² x 128
     static int32_t acc_sum2_q4 = 0;                            // counts² x 16
+    static int32_t acc_u_q4 = 0, acc_v_q4 = 0, acc_w_q4 = 0;           // comptes x 16
+    static int32_t acc_u2_q4 = 0, acc_v2_q4 = 0, acc_w2_q4 = 0;        // comptes² x 16
+
+    static int32_t acc_sum_q4 = 0;                             // counts x 16 (somme signée)
+
     static int32_t acc_erps_q8 = 0;                            // erps x 256
 
     // ---- inputs (each one is read once) ----
@@ -608,6 +626,8 @@ static void update_slow_filters(void)
     if (i32_iqvar < 0) i32_iqvar = 0;
     int32_t i32_sum = debug_Iuvw / 8;                          // counts
     int32_t i32_sum2 = i32_sum * i32_sum;
+    int32_t i32_u = debug_Iu / 8, i32_v = debug_Iv / 8, i32_w = debug_Iw / 8;   // comptes
+
     uint32_t ui32_duty16 = ui16_g_duty_cycle;                  // Q8.8, 100% = 65536
     uint32_t ui32_lead16 = ui16_lead_total_q8_8;               // 360 degrees = 65536
 
@@ -626,6 +646,11 @@ static void update_slow_filters(void)
         acc_idvar = i32_idvar;
         acc_iqvar = i32_iqvar;
         acc_sum2_q4 = i32_sum2 * 16;
+        acc_u_q4 = i32_u * 16;  acc_v_q4 = i32_v * 16;  acc_w_q4 = i32_w * 16;
+        acc_u2_q4 = i32_u * i32_u * 16;  acc_v2_q4 = i32_v * i32_v * 16;  acc_w2_q4 = i32_w * i32_w * 16;
+
+        acc_sum_q4 = i32_sum * 16;
+
         acc_erps_q8 = i32_erps * 256;
         sf_psi_inst_min_x10 = 9999;                            // show 9999 / -9999 until the first sample
         sf_psi_inst_max_x10 = -9999;
@@ -644,6 +669,15 @@ static void update_slow_filters(void)
         acc_idvar += ((i32_idvar - acc_idvar) + i32_rnd) >> ui8_sh;
         acc_iqvar += ((i32_iqvar - acc_iqvar) + i32_rnd) >> ui8_sh;
         acc_sum2_q4 += (((i32_sum2 * 16) - acc_sum2_q4) + i32_rnd) >> ui8_sh;
+        acc_u_q4 += (((i32_u * 16) - acc_u_q4) + i32_rnd) >> ui8_sh;
+        acc_v_q4 += (((i32_v * 16) - acc_v_q4) + i32_rnd) >> ui8_sh;
+        acc_w_q4 += (((i32_w * 16) - acc_w_q4) + i32_rnd) >> ui8_sh;
+        acc_u2_q4 += (((i32_u * i32_u * 16) - acc_u2_q4) + i32_rnd) >> ui8_sh;
+        acc_v2_q4 += (((i32_v * i32_v * 16) - acc_v2_q4) + i32_rnd) >> ui8_sh;
+        acc_w2_q4 += (((i32_w * i32_w * 16) - acc_w2_q4) + i32_rnd) >> ui8_sh;
+
+        acc_sum_q4 += (((i32_sum * 16) - acc_sum_q4) + i32_rnd) >> ui8_sh;
+
         acc_erps_q8 += (((i32_erps * 256) - acc_erps_q8) + i32_rnd) >> ui8_sh;
     }
 
@@ -711,6 +745,13 @@ static void update_slow_filters(void)
     sf_id_sigma_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_idvar >> 7)) * 100u);
     sf_iq_sigma_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_iqvar >> 7)) * 100u);
     sf_phase_sum_rms_x10 = (int32_t) sf_isqrt(((uint32_t) (acc_sum2_q4 >> 4)) * 100u);
+    sf_iu_sigma_x10 = sf_sigma_x10(acc_u2_q4, acc_u_q4);
+    sf_iv_sigma_x10 = sf_sigma_x10(acc_v2_q4, acc_v_q4);
+    sf_iw_sigma_x10 = sf_sigma_x10(acc_w2_q4, acc_w_q4);
+    sf_iu_mean_x10 = (acc_u_q4 * 10) >> 4;
+    sf_iv_mean_x10 = (acc_v_q4 * 10) >> 4;
+    sf_iw_mean_x10 = (acc_w_q4 * 10) >> 4;
+    sf_phase_sum_mean_x10 = (acc_sum_q4 * 10) >> 4;
     sf_lead_base_x10 = (int32_t) (((uint32_t) ui16_lead_base_total_q8_8 * 225u) >> 12);
     sf_lead_corr_x10 = (lead_corr_q8_8 * 225) >> 12;           // signed (arithmetic shift)
     sf_erps_x10 = (acc_erps_q8 * 10) >> 8;

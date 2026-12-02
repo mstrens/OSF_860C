@@ -355,20 +355,146 @@ FW_LEAD_MAX_DEGREE = 0 (au lieu de 10 pour être sur de désactiver le FW
 Faire les essais à environ 2 A, à duty 100, 140 et 180, et enfin à 220
 Relever erps, sf_lead, sf_psi, sf_id, sf_r, sf_idc et lead_corr.
 
-duty 100 140 180
-erps
-sf_id_x10
+Voici les relevé du test (à  noter que les valeurs fluctuent un peu)
+duty 100 140 180 220
+erps 66 100 121 179
+sf_id_x10 -10/+10 -7/+3 -3/+4 -2/+7
+sf_iq_x10 2000/2020 1870 1615 1000
 
-sf_psi_x10
+sf_psi_x10 -1/+1 0/1 -1/3 -1/0
 sf_idc
-sf_lead_x10
+lead total 2750/2790 2840/2870 2790/2800 2700/2760
 
-sf_r_x10
+sf_r_x10 320 290 282/289 277
 
-lead_corr
+lead_corr 1100 500/530 145/157 -650
 
+battery current 15 bits 360/400 528/580 592/600 480/540
+
+---------------- nouveau test avec plus de données et l'option hold
+Resultat de tests avec plus de sf_xxx et hold.
+Duty 140 140 140 180 180 180
+lead_manual_offset 0 -20 +20 0 -20 +20
+sf_filter 10 10 10 10 10 10
+sf_id_x10 9 -7 2 5 -10 1
+sf_iq_x10 1572 1458 1493 1156 1133 1159 
+
+sf_psi_x10 -2 1 0 -1 4 0
+sf_idc_x100 239 220 226 235 229 235
+sf_lead_x10 148 142 145 145 141 143
+
+sf_r_x10 296 299 298 285 287 286
+sf_id_sigma_x10 309 302 306 346 340 341
+sf_iq_sigma_x10 314 306 308 311 309 309
+sf_idc_offset_15b 0 0 0 0 0 0 0
+sf_lead_base_x10 125 123 125 158 155 155 
+sf_lead_corr_x10 22 39 0 -13 6 -33
+sf_erps_x10 1020 1018 1016 1380 1379 1375
+sf_psi_inst_min_x10 -71 -70 -75 -129 -97 -113
+sf_psi_inst_max_x10 86 92 83 76 86 89
+
+
+---------------------  test sur le bruit sur la somme Iu iv iw
+Résultat de test avec dbg_g0_q0r0[] etc...
+
+A noter que lors de la mise sous tension, le bruit était à 250/290
+Au premier démarrage et les suivants qui donnaient un bruit élévé (280/300) les données ont été les uivantes:
+dbg_pre_slice3 1438 1284 1210 1262
+dbg_g1qbur0 toujours 38 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g1_q0r0 toujours 416 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_qbur0 toujours 33 39 33 33 (les 4 mêmes valeurs dans l'array à chaque test - A noter un test de redémarrage avec une valeur différente 39 - il n'est pas exclu que le bruit ait été légèrement inférieur à 300)
+dbg_g0_q0r0 toujours 295 288 295 295 (les 4 mêmes valeurs de l'array à chaque test)
+
+Les redémarragse qui donnaient un bruit faible (95/109) les données ont été les uivantes:
+dbg_pre_slice3 1316 966 1584 6
+dbg_g1qbur0 toujours 38 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g1_q0r0 toujours 416 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_qbur0 toujours 32 (les 4 mêmes valeurs de l'array lors des 4 tests)
+dbg_g0_q0r0 toujours 289 (les 4 mêmes valeurs de l'array lors des 4 tests)
+
+Peux tu en déduire quelque chose?
+
+A noter que:
+- tous les tests ont été faits en ne faisant qu'une fois un power on
+- le redémarrage était fait en actionnant le brake
+- pendant les périodes où le brake est actionné le bruit reste au même niveau que celui qu'il avait juste avant le brake.
+
+Il semble donc bien que certains registres jouent un rôle. 
+A noter que la seule mise sous tension dans ce test donne déjà une valeur de bruit élevée et ce alors que la fonction de démarrage n'a pas encore été activée et donc que l'on peut supposer que VADC est initialisé proprement (à vérfier)
+
+Peux tu déduire quelque chose de ces essais.
+
+--------------------------
+Test semblable mais en enregistrant aussi dbg_vf
+Le test montre 3 situations:
+bruit = environ 90 quand dbg_g0_q0r0 = 289 , dbg_g0_qbur0 = 33
+bruit = environ 280 quand dbg_g0_q0r0 = 295 , dbg_g0_qbur0 = 39
+bruit = environ 330 quand dbg_g0_q0r0 = 288 , dbg_g0_qbur0 = 32
+Dans tous les cas, dbg_vf vaut toujours 7.
+Est ce que le code pour remplir dbg_vf était correct. J'avais:
+dbg_vf[dbg_cnt] = (uint8_t)(((r1 >> 31) & 1U) | (((r2 >> 31) & 1U) << 1) | (((r3 >> 31) & 1U) << 2));
+N'est il pas normal d'avoir alors toujours 7?
+
+---------------------- test en enregistrant aussi sf_phase_sum_mean
+Voici quelques mesures:
+Pour moi il n'est pas évident de les interpréter. Voici quelques redémarrages. A noter que quand sf_phase_sum_rms est faible, la moyenne est fixe. dansles autres cas elle fluctue
+sf_phase_sum_rms 96/100 320/330 90/93 82/83 284/288 318/323
+sf_phase_sum_mean 40 /12/36 18 18 15/38 30/53
+sf_filter était mis à 10 pour avoir des données plus stables.
+A noter que (comme toujours), les offsets sont mis à jour durant chaque période ou le brake est activé.
 
 ----------------------------------------
+Voici le résulat des test avec Iu, Iv, Iw sigma
+Avec low noise 
+Moteur tournant:
+Phase_sum_rms 86 75
+Phase_sum_mean 22 39
+Id_sigma 209 207
+Iq_sigma 285 285
+Imean 501 502
+erps 510 510
+Moteur arreté
+Phase_sum_rms 69 70
+Phase_sum_mean 22 39
+Iu_sigma 184 184
+Iv_sigma 183 179
+Iw_sigma 179 179
+
+Avec medium noise 
+Moteur tournant:
+Phase_sum_rms 284 287
+Phase_sum_mean 7 29
+Id_sigma 237 238
+Iq_sigma 292 290
+Imean 504 501
+erps 510 510
+Moteur arreté
+Phase_sum_rms 288 288
+Phase_sum_mean 40 30
+Iu_sigma 184 181
+Iv_sigma 180 180
+Iw_sigma 176 178
+
+Avec high noise 
+Moteur tournant:
+Phase_sum_rms 322 322
+Phase_sum_mean 30 26
+Id_sigma 240 241
+Iq_sigma 297 295
+Imean 498 510
+erps 510 510
+Moteur arreté
+Phase_sum_rms 620 315
+Phase_sum_mean 22 27
+Iu_sigma 183 179
+Iv_sigma 182 180
+Iw_sigma 180 174
+
+
+
+
+
+
 lead_manual_offset
 
 sf_id_x10 
