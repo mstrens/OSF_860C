@@ -3,6 +3,8 @@
 
 #include "cybsp.h"
 #include "cy_utils.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 /*********************************************************************************************************************
  * HEADER FILES
@@ -132,6 +134,9 @@ void ADC_CFR_Init(void);
 
 void pmsm_foc_adc_gaincalib(void);
 void pmsm_foc_adc_startupcalibration(void);
+
+void vadc_flush_and_reload_queues(void);
+
 
 
 #endif /* MCUINIT_ADC_H_ */

@@ -324,11 +324,6 @@ uint8_t debug_permutation = 0; // this field was used to test (with ucProbe) dif
 
 // to debug time spent in irq0 and irq1
 volatile uint16_t debug_time_ccu8_irq0 = 0;
-//volatile uint16_t debug_time_ccu8_irq1 = 0;
-//volatile uint16_t debug_time_ccu8_irq1b = 0;
-//volatile uint16_t debug_time_ccu8_irq1c = 0;
-//volatile uint16_t debug_time_ccu8_irq1d = 0;
-//volatile uint16_t debug_time_ccu8_irq1e = 0;
 
 uint16_t irq0_min = 0xFFFF;
 uint16_t irq0_max = 0;
@@ -476,18 +471,6 @@ volatile uint32_t debug_isr0_timer_end = 0;
 volatile uint32_t ui32_adc_conversion_gr0 = 0;  
 volatile uint32_t ui32_adc_conversion_gr1 = 0;
 
-// to debug noise on VADC iu I-iv iw after motor restart
-#define DEBUG_VADC_ALIGN (1)
-#if (DEBUG_VADC_ALIGN == (1))
-#define DBG_N 4
-volatile uint32_t dbg_pre_g0_q0r0, dbg_pre_g1_q0r0;   // état des files juste avant le GSC
-volatile uint16_t dbg_pre_slice3;                      // compteur du slice 3 juste avant le GSC
-volatile uint32_t dbg_g0_q0r0[DBG_N], dbg_g1_q0r0[DBG_N];
-volatile uint32_t dbg_g0_qbur0[DBG_N], dbg_g1_qbur0[DBG_N];
-volatile uint8_t  dbg_cnt = DBG_N;   // = DBG_N : capture terminée / figée
-volatile uint8_t  dbg_vf[DBG_N];     // bit0=I1, bit1=I2, bit2=I3 : 1 = résultat frais
-
-#endif 
 
 //+++++++++++++++  for cadence (and torque when spider logic is used)
 // new wheel and cadence variables : moved to systick.c
@@ -729,12 +712,12 @@ void hall_calibrate(){
 
 
 void capture_3_phase_current_offset(){  // called by main
-    // when motor is blocked since some time, we update first the ADC bias for Iu, iv, iW
-    // when motor is not running (based on ui8_motor_enabled) we reset foc and foc PID
-    // when motor is running we use a PI based on ID (calculated and filtered in ISR) to update FOC angle
-    // in a second step we can calculate a value for foc angle based on rpm and current and apply pid as a correction.
+    // when motor is not running since 50 msec (based on ui8_motor_enabled) we update the ADC bias for Iu, iv, iW
     #define ADC_BIAS_SHIFT (9)
-    #define SHIFT_BIAS_CURRENT_LPF 7
+    #define SHIFT_BIAS_CURRENT_LPF 8
+    #define LPF_ROUND (1UL << (SHIFT_BIAS_CURRENT_LPF - 1))
+    #define BIAS_ROUND (1UL << (ADC_BIAS_SHIFT - 1))
+
 
     static uint32_t ui32_ADC_Bias_Iu = 1<<(11+ADC_BIAS_SHIFT); // variable are shifted to increase accuracy
     static uint32_t ui32_ADC_Bias_Iv = 1<<(11+ADC_BIAS_SHIFT);
@@ -754,27 +737,22 @@ void capture_3_phase_current_offset(){  // called by main
             // tests on Id Iq shows that Iu=I1, Iv= I2, Iw=I3 for this setting of alias !!!!!
         // I1, I2, I3 = results of the 1st, 2nd and 3rd conversion (alias set in adc.c; the alias switch in ISR0 is commented out).
         // With the names of the alias macros the 1st conversion is IW, the 2nd IV and the 3rd IU (see the 'default' case of the old alias switch in ISR0),
-        // BUT tests on Id/Iq showed that the firmware must use Iu = I1, Iv = I2, Iw = I3 (permutation 0, with cordic_offset = 128; see ISR1).
+        // BUT tests on Id/Iq showed that the firmware must use Iu = I1, Iv = I2, Iw = I3 (permutation 0, with cordic_offset = 156; see ISR1).
         // So these names are the firmware convention, not the physical names: do NOT rename or reorder them without testing Id/Iq again and recalculating cordic_offset.
         uint32_t I1 = VADC_I1_GROUP->RESD[VADC_I1_RESULT_REG]&0x0FFF; // used as Iu
         uint32_t I2 = VADC_I2_GROUP->RESD[VADC_I2_RESULT_REG]&0x0FFF; // used as Iv
         uint32_t I3 = VADC_I3_GROUP->RESD[VADC_I3_RESULT_REG]&0x0FFF; // used as Iw
         debug_I1 = I1; debug_I2 = I2; debug_I3 = I3;   
-        // Read Iu ADC bias and apply filter
-        //uint32_t Iu = ((uint32_t)(XMC_VADC_GROUP_GetResult(VADC_I1_GROUP , VADC_I1_RESULT_REG ) & 0x0FFF)) << 10 ; // << 10 to increase accuracy
+        // apply filter
         uint32_t Iu = I1 << ADC_BIAS_SHIFT;
-        ui32_ADC_Bias_Iu =  (uint32_t) ((ui32_ADC_Bias_Iu * (((uint32_t) 1 << SHIFT_BIAS_CURRENT_LPF) - 1U)) + Iu) >> SHIFT_BIAS_CURRENT_LPF;
-        ADC_Bias_Iu = (uint16_t) (ui32_ADC_Bias_Iu >> ADC_BIAS_SHIFT) ;
-        /* Read Iv ADC bias */
-        //uint32_t Iv = ((uint32_t)XMC_VADC_GROUP_GetResult(VADC_I2_GROUP , VADC_I2_RESULT_REG ) & 0x0FFF) << 10;
+        ui32_ADC_Bias_Iu = ((ui32_ADC_Bias_Iu * ((1UL << SHIFT_BIAS_CURRENT_LPF) - 1UL)) + Iu + LPF_ROUND) >> SHIFT_BIAS_CURRENT_LPF;
+        ADC_Bias_Iu = (uint16_t)((ui32_ADC_Bias_Iu + BIAS_ROUND) >> ADC_BIAS_SHIFT);
         uint32_t Iv = I2 <<ADC_BIAS_SHIFT;
-        ui32_ADC_Bias_Iv = (uint32_t) ((ui32_ADC_Bias_Iv * (((uint32_t) 1 << SHIFT_BIAS_CURRENT_LPF) - 1U)) + Iv) >> SHIFT_BIAS_CURRENT_LPF;
-        ADC_Bias_Iv = (uint16_t) (ui32_ADC_Bias_Iv >> ADC_BIAS_SHIFT) ;
-        /* Read Iw ADC bias */
-        //uint32_t Iw = ((uint32_t) XMC_VADC_GROUP_GetResult(VADC_I3_GROUP , VADC_I3_RESULT_REG ) & 0x0FFF) << 10;
+        ui32_ADC_Bias_Iv = ((ui32_ADC_Bias_Iv * ((1UL << SHIFT_BIAS_CURRENT_LPF) - 1UL)) + Iv + LPF_ROUND) >> SHIFT_BIAS_CURRENT_LPF;
+        ADC_Bias_Iv = (uint16_t)((ui32_ADC_Bias_Iv + BIAS_ROUND) >> ADC_BIAS_SHIFT);
         uint32_t Iw = I3 << ADC_BIAS_SHIFT;
-        ui32_ADC_Bias_Iw = (uint32_t) ((ui32_ADC_Bias_Iw * (((uint32_t) 1 << SHIFT_BIAS_CURRENT_LPF) - 1U)) + Iw) >> SHIFT_BIAS_CURRENT_LPF;
-        ADC_Bias_Iw = (uint16_t) (ui32_ADC_Bias_Iw >> ADC_BIAS_SHIFT) ;
+        ui32_ADC_Bias_Iw = ((ui32_ADC_Bias_Iw * ((1UL << SHIFT_BIAS_CURRENT_LPF) - 1UL)) + Iw + LPF_ROUND) >> SHIFT_BIAS_CURRENT_LPF;
+        ADC_Bias_Iw = (uint16_t)((ui32_ADC_Bias_Iw + BIAS_ROUND) >> ADC_BIAS_SHIFT);
     }
 }
 
@@ -1071,6 +1049,16 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 #define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
 #define DEBUG_PHASE_CURRENTS (1) // 1 = update debug_Iu/Iv/Iw/Iuvw and the noise of Id/Iq (costs a few usec in irq1); set to 0 in normal use
 
+// for debug
+volatile uint32_t dbg_g0_q0r0_live; // for debug only
+volatile uint32_t dbg_vadc_state ;
+volatile uint32_t dbg_g0_synctr ;
+volatile uint32_t dbg_g1_synctr ;
+volatile uint32_t dbg_g0_qsr0   ;
+volatile uint32_t dbg_g0_arbcfg ;
+volatile uint32_t dbg_g1_arbcfg ;
+
+
 __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)
 // the time spent here is measured with DEBUG_IRQ1_TIME (irq1_min/irq1_max); it must end before the next ISR0 (end of PWM cycle)
     #if (DEBUG_IRQ1_TIME == (1))
@@ -1096,19 +1084,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     uint16_t I2 = r2 & 0X0FFF; // second conversion = G0 ch 0
     uint16_t I3 = r3 & 0X0FFF; // third conversion = G1 ch 1
 
-
-    #if (DEBUG_VADC_ALIGN == (1))
-    if (dbg_cnt < DBG_N) {
-        dbg_vf[dbg_cnt] = (uint8_t)(((r1 >> 31) & 1U) | (((r2 >> 31) & 1U) << 1) | (((r3 >> 31) & 1U) << 2));
-        dbg_g0_q0r0[dbg_cnt]  = VADC_G0->Q0R0;
-        dbg_g1_q0r0[dbg_cnt]  = VADC_G1->Q0R0;
-        dbg_g0_qbur0[dbg_cnt] = VADC_G0->QBUR0;
-        dbg_g1_qbur0[dbg_cnt] = VADC_G1->QBUR0;
-        dbg_cnt++;
-    }
-    #endif
-    
-    // Permutation 0: Iu = I1, Iv = I2, Iw = I3 (this requires cordic_offset = 128; other permutations need another offset)
+    // Permutation 0: Iu = I1, Iv = I2, Iw = I3 (this requires cordic_offset = 158; other permutations need another offset)
     // minus the bias (12 bits), then x8 to get 15 bits (the common mode error does not matter: Clarke removes it)
     int32_t i32_Iu = ((int32_t)I1 - (int32_t)ADC_Bias_Iu) * 8;
     int32_t i32_Iv = ((int32_t)I2 - (int32_t)ADC_Bias_Iv) * 8;
@@ -1236,40 +1212,6 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 }  // end of CCU8_1_IRQ
 
 
-/*  !!!!!!!!!! perhaps better to do it like infineon
-// still to disable, perhaps better to set all pins used by PWM to LOW level instead of tristate (same level as when PWM is disabled)
-// to check what happens in debug mode when cpu is halted (what happens with PWM pins???)
-
-void pmsm_foc_disable_inverter(void){
-    // added by MStrens to discard INVERTER_EN_PIN for TSDZ8
-    #ifdef INVERTER_EN_PIN
-    XMC_GPIO_SetOutputLevel(INVERTER_EN_PIN, DISABLE_LEVEL); // Disable gate driver. 
-    #endif
-    XMC_GPIO_SetMode(PHASE_U_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_U_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_V_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_V_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_W_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_W_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    Motor.Inverter_status = 0;
-  
-  }
-  void pmsm_foc_enable_inverter(void){
-    // added by MStrens to discard INVERTER_EN_PIN for TSDZ8
-    #ifdef INVERTER_EN_PIN
-    XMC_GPIO_SetOutputLevel(INVERTER_EN_PIN, ENABLE_LEVEL); // Enable gate driver.
-    #endif
-    XMC_GPIO_SetMode(PHASE_U_HS_PIN, PHASE_U_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_U_LS_PIN, PHASE_U_LS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_V_HS_PIN, PHASE_V_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_V_LS_PIN, PHASE_V_LS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_W_HS_PIN, PHASE_W_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_W_LS_PIN, PHASE_W_LS_ALT_SELECT);
-    Motor.Inverter_status = 1;
-  
-  }
-*/  
-
 // ADC measures are nosy due to a 20V pulse of 2,5usec from torque sensor.
 // this noise can be reduced when the CCU8 timers (including slice 3 for VADC) start in some timer windows.
 // this solution avoid to stop the torque sensor timer and/or to change his frequency
@@ -1287,19 +1229,14 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     // for debugging count the number of restart
     static uint8_t debug_motor_enable_cnt = 0;
     debug_motor_enable_cnt++;
-    #if (DEBUG_VADC_ALIGN == (1))
-    dbg_pre_g0_q0r0 = VADC_G0->Q0R0;
-    dbg_pre_g1_q0r0 = VADC_G1->Q0R0;
-    dbg_pre_slice3  = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
-
-    #endif
-    // Enable Global Start Control CCU80 in a synchronized way
+    
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();                      // flush + GSC80 sans interruption
+    vadc_flush_and_reload_queues();
     XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
     XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-
-    #if (DEBUG_VADC_ALIGN == (1))
-    dbg_cnt = 0;   // réarme la capture : les 4 prochains ISR1 sont enregistrés
-    #endif
+    __set_PRIMASK(primask);
+    
 
     uint32_t retry_start_counter = 10;
     while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0)){ // to be sure it is running

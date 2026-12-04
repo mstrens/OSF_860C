@@ -351,9 +351,11 @@ void SysTick_Handler(void) {
     update_lead_angle();
     systick_security_checks(); // this must be before update_duty_cycle() because it can change the way duty cycle is calculated
     update_duty_cycle();    // apply ramp up/down on duty cycle   
+    
     debug_rpm = pll_get_rpm();
     debug_erps = pll_get_erps();
-         
+    
+    
 } // end systick_handler
 
 
@@ -507,6 +509,7 @@ extern volatile int32_t debug_id_var_q7;                        // motor.c (vari
 extern volatile int32_t debug_iq_var_q7;                        // motor.c
 extern volatile int32_t debug_Iuvw;                             // motor.c (Iu+Iv+Iw, 15 bits units)
 extern uint32_t ui32_adc_battery_current_15b;                   // motor.c (Idc, 15 bits units: 1 unit = 0.005 A)
+
 
 // ---- settings (change them with ucProbe) ----
 volatile uint8_t  sf_filter_shift = 10;      // IIR time constant = 5 ms * 2^shift (7 -> 0.64 s, 8 -> 1.3 s, 10 -> 5 s); allowed 1..10; settling time = about 3 time constants
