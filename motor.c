@@ -834,6 +834,9 @@ pll_state_t pll;
 /* ---------------- Volatile / ISR shared ---------------- */
 uint16_t g_pll_phase_q8_8 = 0; // is best position
 
+// for field weakening (used in systick.c)
+extern volatile uint8_t ui8_fw_reset_request;   
+
 volatile uint32_t debug_us_2_fronts = 0;
 volatile uint32_t debug_angle_2_fronts = 0;
 // ************************************** begin of IRQ *************************
@@ -878,7 +881,7 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         motor_just_starting = false;
         valid_prev_hall_ticks = false;
         ui16_g_duty_cycle = 0;
-        ui8_fw_hall_counter_offset = 0; // field weakening        
+        ui8_fw_reset_request = 1; // field weakening: restart from 0 (done in systick.c)
         ui8_curr_hall_pattern_local = read_hall_pattern();
         ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
         ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle

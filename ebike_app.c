@@ -69,7 +69,6 @@ static uint8_t ui8_lights_configuration = 0;
 static uint8_t ui8_assist_with_error_enabled = 0;
 uint8_t ui8_lights_state = 0;
 static uint8_t ui8_field_weakening_feature_enabled = 0;
-static uint8_t ui8_field_weakening_erps_delta = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
 static uint8_t ui8_battery_overcurrent_delay = 2;
@@ -488,20 +487,24 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_adc_battery_current_target = 0;
     ui8_duty_cycle_target = 0;
 	
-	// field weakening enable
-	if ((ui8_field_weakening_feature_enabled)
-		&& (ui16_motor_speed_erps > MOTOR_SPEED_FIELD_WEAKENING_MIN)
-		&& (ui8_adc_battery_current_filtered < ui8_controller_adc_battery_current_target)
-		&& (!ui8_adc_throttle_assist)) {
-			ui8_field_weakening_erps_delta = ui16_motor_speed_erps - MOTOR_SPEED_FIELD_WEAKENING_MIN;
-			ui8_fw_hall_counter_offset_max = ui8_field_weakening_erps_delta >> 5;
-			if (ui8_fw_hall_counter_offset_max > FW_HALL_COUNTER_OFFSET_MAX) {
-				ui8_fw_hall_counter_offset_max = FW_HALL_COUNTER_OFFSET_MAX;
-			}
+	// field weakening: this is only the PERMISSION. The speed condition, the amount of lead, the ramps and the limits (duty, battery voltage, Id)
+	// are all in systick.c (update_field_weakening). The permission is released only after FW_RELEASE_CYCLES x 25 msec without request,
+	// so that a short dip of the conditions does not stop the field weakening.
+	{
+		const uint8_t FW_RELEASE_CYCLES = 4;
+		static uint8_t ui8_fw_release_counter = 0;
+		if ((ui8_field_weakening_feature_enabled)                                                   // option of the display
+			&& (ui8_adc_battery_current_filtered < ui8_controller_adc_battery_current_target)       // the controller wants more current than the motor receives
+			&& (!ui8_adc_throttle_assist)) {
+			ui8_fw_release_counter = FW_RELEASE_CYCLES;
 			ui8_field_weakening_enabled = 1;
-	}
-	else {
-		ui8_field_weakening_enabled = 0;
+		}
+		else if (ui8_fw_release_counter > 0) {
+			ui8_fw_release_counter--;
+		}
+		else {
+			ui8_field_weakening_enabled = 0;
+		}
 	}
 
     // reset initialization of Cruise PID controller

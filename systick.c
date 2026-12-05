@@ -71,9 +71,7 @@ volatile uint8_t ui8_controller_adc_battery_current_target = 0;
 volatile uint16_t ui16_g_duty_cycle = 0;
 volatile uint8_t ui8_controller_duty_cycle_target = 0;
 
-// Field Weakening Hall offset (added during interpolation)
-volatile uint8_t ui8_fw_hall_counter_offset = 0;
-volatile uint8_t ui8_fw_hall_counter_offset_max = 0;
+// Field weakening permission: set by ebike_app.c (every 25 ms), used by update_field_weakening() in this file (200 Hz)
 volatile uint8_t ui8_field_weakening_enabled = 0;
 
 
@@ -387,13 +385,22 @@ void SysTick_Handler(void) {
 _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_COUNTER: the average of Id and Iq would be wrong");
 
 // Field weakening via lead angle extension (controlled by display FW toggle)
-#define FW_DUTY_TARGET          250    // ~98% duty: FW aims to keep PWM at this level
-#define FW_LEAD_MAX_DEGREE      0     // max FW offset in degrees ; set to 0 for debugging without FW; reset to e.g. 10° to activate
-#define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick
+// All the field weakening (FW) logic is in update_field_weakening() below. ebike_app.c only gives the permission (ui8_field_weakening_enabled).
+#define FW_DUTY_MARGIN          5      // the duty is considered saturated when it is within this margin of ui8_pwm_duty_cycle_max (250 when the max is 255)
+#define FW_LEAD_MAX_DEGREE      0      // max FW offset in degrees (safety only: the real limit is the Id limit below); 0 = FW disabled (to test the lead correction alone) ; 6 is a first value to test the FW. Can also be changed at run time with ui16_fw_lead_max_q8_8 (1092 = 6 degrees)
+#define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick (10 deg/s) when the FW increases or decreases because of the duty
+#define FW_LEAD_STEP_FAST_DEGREE 0.15  // ramp down rate per tick (30 deg/s) when the permission is lost (never in one step)
+#define FW_ID_MAX_COUNTS        200    // max reactive current in FW (counts of 12 bits ADC, about 0.04 A each at the phase shunt, so about 8 A): to be tuned with ucProbe (ui16_fw_id_max_15b)
+#define FW_ID_FILTER_SHIFT      3      // IIR on Id for this limit: tau = 5 ms x 2^3 = 40 ms
+#define FW_ERPS_PER_VOLT        4.4f   // FW only above this speed (erps per volt of battery) so that a saturated duty at low speed (current or torque limit) does not start the FW
+#define FW_RESUME_TICKS         20     // the lead correction restarts only 100 ms after the end of the FW (Id is still settling)
 #define LEAD_TOTAL_MAX_DEGREE   45     // absolute max total lead angle
 
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
 #define FW_LEAD_STEP_Q8_8   ((int32_t)(FW_LEAD_STEP_DEGREE * (65536.0f / 360.0f) + 0.5f))
+#define FW_LEAD_STEP_FAST_Q8_8 ((int32_t)(FW_LEAD_STEP_FAST_DEGREE * (65536.0f / 360.0f) + 0.5f))
+// hall velocity (rpm x 4.474 = erps x 67.1) per ADC voltage step (87 mV), x 256
+#define FW_VEL_PER_ADC_Q8   ((uint32_t)(FW_ERPS_PER_VOLT * (BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000 / 1000.0f) * 15.0f * HALL_VELOCITY_RATIO * 256.0f + 0.5f))
 #define LEAD_TOTAL_MAX_Q8_8 ((uint16_t)((LEAD_TOTAL_MAX_DEGREE * 65536L) / 360))
 
 #define MAX_LEAD_CORR_Q8_8  ((uint16_t)((MAX_LEAD_CORR_DEGREE << 16)/360))  // apply on corection
@@ -433,6 +440,12 @@ uint16_t ui16_lead_base_total_q8_8 = 0;
 uint16_t ui16_lead_corr_q8_8 = 0;
 static int32_t  lead_corr_q8_8 = 0;
 static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
+static uint8_t  fw_freeze_ticks = 0;     // the lead correction stays frozen while the FW is active and for FW_RESUME_TICKS after
+static int32_t  i32_id_fw_q4 = 0;        // filtered Id for the FW limit (15 bits units x 16)
+volatile uint8_t ui8_fw_reset_request = 0; // set to 1 by motor.c (ISR 0, motor_just_starting): the FW state restarts from 0 (consumed in update_field_weakening)
+volatile uint16_t ui16_fw_lead_max_q8_8   = FW_LEAD_MAX_Q8_8;      // max FW offset (units of 360/65536 degree)
+volatile uint16_t ui16_fw_id_max_15b      = FW_ID_MAX_COUNTS * 8;  // max reactive current in FW (15 bits units = counts x 8)
+volatile uint16_t ui16_fw_vel_per_adc_q8  = FW_VEL_PER_ADC_Q8;     // minimum speed for the FW, per ADC step of the battery voltage
 uint16_t ui16_lead_total_q8_8 = 0;
 
 // ---- test aids (change them with ucProbe) ----
@@ -794,6 +807,47 @@ static void update_slow_filters(void)
 #endif // DEBUG_SLOW_FILTERS
 
 // ---------------------------------------------------
+// ---------------------------------------------------
+// Field weakening (FW): extra lead angle to keep the PWM just below saturation. Called at 200 Hz from update_lead_angle().
+//  - permission: ui8_field_weakening_enabled (ebike_app.c: FW option of the display, current below target, no throttle, with a release delay)
+//  - it goes up (10 deg/s) only if the duty is saturated (close to ui8_pwm_duty_cycle_max) AND the speed is high enough for a voltage limit (erps per volt of battery)
+//  - it goes down if the duty is no longer saturated, or if the reactive current (Id) exceeds its limit
+//  - when the permission is lost it goes down quickly but never in one step
+//  - the automatic lead correction is frozen while the FW is active (and a little after), see update_lead_angle()
+// ---------------------------------------------------
+static void update_field_weakening(uint32_t ui32_vel, uint32_t ui32_vbat_adc)
+{
+    int32_t i32_fw = fw_lead_offset_q8_8;
+    int32_t i32_max = (int32_t) ui16_fw_lead_max_q8_8;
+    int32_t i32_id_f = i32_id_fw_q4 >> 4;                        // filtered Id (15 bits units), negative in FW
+    uint16_t ui16_duty = (uint16_t) (ui16_g_duty_cycle >> 8);    // 0..255
+    uint32_t ui32_vel_min = (ui32_vbat_adc * (uint32_t) ui16_fw_vel_per_adc_q8) >> 8;
+
+    if (ui8_fw_reset_request != 0) {                             // the motor has just (re)started: no FW offset and no old Id
+        ui8_fw_reset_request = 0;
+        i32_fw = 0;
+        fw_freeze_ticks = 0;
+        i32_id_fw_q4 = 0;
+        i32_id_f = 0;
+    }
+
+    if (ui8_field_weakening_enabled == 0) {
+        i32_fw -= FW_LEAD_STEP_FAST_Q8_8;                        // permission lost: leave progressively
+    } else if ((-i32_id_f) > (int32_t) ui16_fw_id_max_15b) {
+        i32_fw -= FW_LEAD_STEP_Q8_8;                             // too much reactive current: reduce
+    } else if (((ui16_duty + FW_DUTY_MARGIN) >= (uint16_t) ui8_pwm_duty_cycle_max) && (ui32_vel >= ui32_vel_min)) {
+        i32_fw += FW_LEAD_STEP_Q8_8;                             // duty saturated at a speed where the voltage is the limit
+    } else {
+        i32_fw -= FW_LEAD_STEP_Q8_8;                             // duty under the target (or speed too low): reduce
+    }
+    fw_lead_offset_q8_8 = clamp32(i32_fw, 0, i32_max);
+
+    if (fw_lead_offset_q8_8 > 0)
+        fw_freeze_ticks = FW_RESUME_TICKS;
+    else if (fw_freeze_ticks > 0)
+        fw_freeze_ticks--;
+}
+
 // call in Boucle systick 1kHz but process is really done only at 200Hz (so there is enough time to get the sum of 64 measures done in ISR1 ) 
 // ---------------------------------------------------
 void update_lead_angle(void)
@@ -820,19 +874,19 @@ void update_lead_angle(void)
     // ----------------------
     // Lead base interpolation based on pll velocity
     // ----------------------
+    // hall velocity = rpm x 4.474 (max 5500 rpm = 24607) ; clamped so that the products below cannot overflow (used by the lead base and by the FW)
+    uint32_t ui32_vel = (pll_velocity_used > 0) ? (uint32_t) pll_velocity_used : 0;
+    if (ui32_vel > 30000u) ui32_vel = 30000u;
+
+    // battery voltage (ADC steps of 87 mV), filtered here at 200 Hz (used by the lead base and by the FW)
+    if (i32_vbat_base_q4 == 0)
+        i32_vbat_base_q4 = ((int32_t) ui16_adc_voltage) << 4;
+    else
+        i32_vbat_base_q4 += ((((int32_t) ui16_adc_voltage) << 4) - i32_vbat_base_q4) >> LEAD_VBAT_FILTER_SHIFT;
+    uint32_t ui32_vbat_adc = (uint32_t) ((i32_vbat_base_q4 + 8) >> 4);
+
 #if (LEAD_BASE_NEW == 1)
     {
-        // hall velocity = rpm x 4.474 (max 5500 rpm = 24607) ; clamped so that the products below cannot overflow
-        uint32_t ui32_vel = (pll_velocity_used > 0) ? (uint32_t) pll_velocity_used : 0;
-        if (ui32_vel > 30000u) ui32_vel = 30000u;
-
-        // battery voltage (ADC steps of 87 mV), filtered here at 200 Hz
-        if (i32_vbat_base_q4 == 0)
-            i32_vbat_base_q4 = ((int32_t) ui16_adc_voltage) << 4;
-        else
-            i32_vbat_base_q4 += ((((int32_t) ui16_adc_voltage) << 4) - i32_vbat_base_q4) >> LEAD_VBAT_FILTER_SHIFT;
-        uint32_t ui32_vbat_adc = (uint32_t) ((i32_vbat_base_q4 + 8) >> 4);
-
         // A0 (ramped at low speed) + G x erps x Vbat  -> ui16_lead_base_rpm_q8_8 (name kept for ucProbe)
         uint32_t ui32_v_lim = (ui32_vel < LEAD_A0_KNEE_VEL) ? ui32_vel : LEAD_A0_KNEE_VEL;
         uint32_t ui32_a0 = ((uint32_t) ui16_lead_a0_q8_8 * ui32_v_lim) / LEAD_A0_KNEE_VEL;
@@ -866,6 +920,7 @@ void update_lead_angle(void)
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
+        i32_id_fw_q4 += ((Id_filt << 4) - i32_id_fw_q4) >> FW_ID_FILTER_SHIFT;   // for the FW limit (new measurement only)
 #if (LEAD_BASE_NEW == 1)
         // Iq for the lead base: light IIR (tau = 80 ms) only on a new measurement, which removes the noise but follows the load faster than the correction (16 deg/s max)
         i32_iq_base_q4 += ((Iq_filt << 4) - i32_iq_base_q4) >> LEAD_IQ_FILTER_SHIFT;
@@ -891,7 +946,7 @@ void update_lead_angle(void)
     // Reset du correctif si vitesse trop basse
     if ((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)) {
         lead_corr_q8_8 = 0;
-    } else if ((Id_effective != 0) && (fw_lead_offset_q8_8 == 0)) { // test on fw_lead_offset_q8_0 == 0 freeze the correction when FW applies
+    } else if ((Id_effective != 0) && (fw_lead_offset_q8_8 == 0) && (fw_freeze_ticks == 0)) { // the correction is frozen while FW applies (Id < 0 is wanted) and for FW_RESUME_TICKS after
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
         if (step_q15 > (1 << 15)) step_q15 = (1 << 15); // ratio |Id/Iq| capped at 1.0 (avoid int32 overflow; step is clamped to max anyway)
@@ -910,19 +965,8 @@ void update_lead_angle(void)
     // Calcul total en signé (la correction peut être négative) ; clamp final après ajout du FW
     int32_t i32_lead_total_q8_8 = (int32_t)ui16_lead_base_total_q8_8 + lead_corr_q8_8;
 
-    // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
-    // Controlled by display FW toggle (ui8_field_weakening_enabled includes speed check)
-    if (ui8_field_weakening_enabled) {
-        uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
-        if (duty >= FW_DUTY_TARGET && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
-            fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
-        } else if (duty < FW_DUTY_TARGET && fw_lead_offset_q8_8 > 0) {
-            fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
-            if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
-        }
-    } else {
-        fw_lead_offset_q8_8 = 0;
-    }
+    // Field weakening: all the logic (permission, limits, ramps) is in update_field_weakening()
+    update_field_weakening(ui32_vel, ui32_vbat_adc);
 
     // Add FW offset and the manual offset (test) to total, with absolute cap (and never below 0)
     i32_lead_total_q8_8 += fw_lead_offset_q8_8;
@@ -1012,7 +1056,6 @@ uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step_prev= 0;
 uint8_t ui8_controller_duty_cycle_ramp_up_inverse_step_prev= 0;
 uint16_t ui16_controller_duty_cycle_ramp_up_step= 0;
 uint16_t ui16_controller_duty_cycle_ramp_down_step= 0;
-uint16_t ui16_fw_hall_counter_offset = 0;
 
 uint32_t debug_duty_limit_active_cnt = 0;
 
@@ -1062,20 +1105,12 @@ void update_duty_cycle(void){
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)
             ) {                                                           // brake is ON
-        // Old FW hall counter ramp-down — no longer used, FW is handled in update_lead_angle()
-        // if (ui16_fw_hall_counter_offset > 0) {
-        //     if(ui16_fw_hall_counter_offset > ui16_controller_duty_cycle_ramp_down_step){
-        //         ui16_fw_hall_counter_offset -= ui16_controller_duty_cycle_ramp_down_step;
-        //     } else {
-        //         ui16_fw_hall_counter_offset = 0;
-        //     }
-        // } else {
-            if (ui16_g_duty_cycle > ui16_controller_duty_cycle_ramp_down_step) {
-                    ui16_g_duty_cycle  -= ui16_controller_duty_cycle_ramp_down_step;
-            } else {
-                ui16_g_duty_cycle = 0;
-            }
-        // }
+        // ramp down the duty cycle (the field weakening is handled in update_lead_angle())
+        if (ui16_g_duty_cycle > ui16_controller_duty_cycle_ramp_down_step) {
+            ui16_g_duty_cycle  -= ui16_controller_duty_cycle_ramp_down_step;
+        } else {
+            ui16_g_duty_cycle = 0;
+        }
     } else if(t_ramp_up_delay == 0) { // ramp up but only if not delayed due to a security check
         if ((ui8_controller_duty_cycle_target > (ui16_g_duty_cycle >> 8))                     // requested duty cycle is higher than actual
                 && (ui8_controller_adc_battery_current_target > ui8_adc_battery_current_filtered)) { //Requested current is higher than actual
@@ -1089,14 +1124,6 @@ void update_duty_cycle(void){
             }
             ui16_g_duty_cycle = temp_duty;
         }
-        // Old FW hall counter offset — replaced by lead angle FW in update_lead_angle()
-        // else if ((ui8_field_weakening_enabled) && (ui16_g_duty_cycle == (ui8_pwm_duty_cycle_max << 8))) {
-        //     uint32_t temp_fw = ui16_fw_hall_counter_offset + ui16_controller_duty_cycle_ramp_up_step;
-        //     if (temp_fw > (ui8_fw_hall_counter_offset_max << 8)) {
-        //         temp_fw = (ui8_fw_hall_counter_offset_max << 8);
-        //     }
-        //     ui16_fw_hall_counter_offset = temp_fw;
-        // }
     }    
 }
 
