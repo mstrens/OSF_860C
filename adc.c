@@ -288,14 +288,17 @@ void vadc_flush_and_reload_queues(void)
     XMC_VADC_GROUP_QueueDisableExternalTrigger(VADC_G1);
     // Disable queue arbitration of the master group
     XMC_VADC_GROUP_QueueDisableArbitrationSlot(VADC_G1);
-    // Wait until any conversion already in progress has finished (bounded, never block forever)
+ 
+    // Wait until any conversion already in progress has finished on BOTH master and slave
     uint32_t idle_timeout = 500U;
-    while ((XMC_VADC_GROUP_IsConverterBusy(VADC_G1) != XMC_VADC_GROUP_STATE_IDLE) &&
+    while (((XMC_VADC_GROUP_IsConverterBusy(VADC_G1) != XMC_VADC_GROUP_STATE_IDLE) ||
+            (XMC_VADC_GROUP_IsConverterBusy(VADC_G0) != XMC_VADC_GROUP_STATE_IDLE)) &&
           (idle_timeout > 0U))
     {
         idle_timeout--;
-     }
- 
+    }
+
+
     // No queue in Group 0 (slave): it converts the channel with the same number as the master (sync)
     // So do not flush and reload queue 0
      
@@ -364,9 +367,9 @@ void pmsm_adc_module_init(void)
     
     // --- 9. Config synchronisation master/slave ---
     XMC_VADC_GROUP_SetSyncSlave(VADC_G0, 1U, 0U);
-    XMC_VADC_GROUP_CheckSlaveReadiness(VADC_G0, 0U);
+    //XMC_VADC_GROUP_CheckSlaveReadiness(VADC_G0, 0U);
     XMC_VADC_GROUP_SetSyncMaster(VADC_G1);
-    XMC_VADC_GROUP_CheckSlaveReadiness(VADC_G1, 0U);
+    XMC_VADC_GROUP_CheckSlaveReadiness(VADC_G1, 0U); // test uniquement sur le mâitre.
 
     // Load the initial entries for Group 1 queue (master)
     // Not done for group 0 (slave) because it uses the same sequence (synchronised) 

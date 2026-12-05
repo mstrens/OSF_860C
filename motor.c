@@ -737,7 +737,7 @@ void capture_3_phase_current_offset(){  // called by main
             // tests on Id Iq shows that Iu=I1, Iv= I2, Iw=I3 for this setting of alias !!!!!
         // I1, I2, I3 = results of the 1st, 2nd and 3rd conversion (alias set in adc.c; the alias switch in ISR0 is commented out).
         // With the names of the alias macros the 1st conversion is IW, the 2nd IV and the 3rd IU (see the 'default' case of the old alias switch in ISR0),
-        // BUT tests on Id/Iq showed that the firmware must use Iu = I1, Iv = I2, Iw = I3 (permutation 0, with cordic_offset = 156; see ISR1).
+        // BUT tests on Id/Iq showed that the firmware must use Iu = I1, Iv = I2, Iw = I3 (permutation 0, with cordic_offset = 158; see ISR1).
         // So these names are the firmware convention, not the physical names: do NOT rename or reorder them without testing Id/Iq again and recalculating cordic_offset.
         uint32_t I1 = VADC_I1_GROUP->RESD[VADC_I1_RESULT_REG]&0x0FFF; // used as Iu
         uint32_t I2 = VADC_I2_GROUP->RESD[VADC_I2_RESULT_REG]&0x0FFF; // used as Iv

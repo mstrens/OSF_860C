@@ -368,7 +368,7 @@ void SysTick_Handler(void) {
 
 #define LEAD_STEP_MIN_DEGREE  (0.01)       // finer steps near optimum (was 0.02)
 #define LEAD_STEP_MAX_DEGREE  (0.08)       // reduced slew rate: 16°/s vs 70°/s (was 0.35)
-#define MAX_LEAD_CORR_DEGREE  (7)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
+#define MAX_LEAD_CORR_DEGREE  (10)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
 
 #define LOW_SPEED_RPM        (200)       // below this speed, lead angle is set on 0
 #define SPEED_FILTER_A_Q15   (30000)  // coeff IIR vitesse (α≈0.9)
@@ -424,7 +424,7 @@ static uint8_t tables_initialized = 0;
 // ---------------------------------------------------
 static uint16_t tick_5ms = 0;
 static int32_t  i32_pll_velocity_filt_q8_8X1024 = 0;
-static int16_t i16_adc_battery_current_for_lead_base = 0;
+static int16_t __attribute__((unused)) i16_adc_battery_current_for_lead_base = 0; // only used with LEAD_BASE_NEW = 0
 // Deadband adaptatif
 static int32_t last_deadband = 0;
 uint16_t ui16_lead_base_rpm_q8_8 = 0;
@@ -439,6 +439,27 @@ uint16_t ui16_lead_total_q8_8 = 0;
 // to restore after debug to 1 to enable lead automatic correction
 volatile uint8_t ui8_lead_corr_enable = 1;          // 0 = automatic lead correction disabled (the correction is forced to 0)
 volatile int16_t i16_lead_manual_offset_x10 = 0;    // manual lead offset in 0.1 degree, added to the total lead (to sweep the lead at steady speed); keep 0 in normal use
+
+// ---------------------------------------------------
+// New model of the lead base, fitted on measurements at 36 V and 48 V (no load and under load, chain in place):
+//     lead_base = A0 * min(1, rpm / LEAD_A0_KNEE_RPM)  +  G * erps * Vbat  +  K * max(Iq - IQ0, 0)
+//     A0 = 7.73 deg ; G = 0.00071 deg/(erps.V) ; K = 0.0296 deg per count of Iq ; IQ0 = 15 counts
+// Fit: 32 points, 34 to 49 V, 74 to 266 erps, Iq up to 292 counts, residual standard deviation 0.34 deg.
+// Not measured: below 74 erps (about 1100 rpm), so A0 is ramped from 0 at standstill (the former table gave 8 deg at 1000 rpm).
+// The automatic correction (Id) removes the rest. Set LEAD_BASE_NEW to 0 to get back the former table (speed) + Idc term.
+// Iq (counts) = Iq of 15 bits units / 8 = sf_iq_x10 / 10 ; Iq is a better variable than Idc (Idc = about 0.03 x duty x Iq).
+// ---------------------------------------------------
+#define LEAD_BASE_NEW            (1)
+#define LEAD_A0_KNEE_RPM         (1000)
+#define LEAD_A0_KNEE_VEL         ((uint32_t)(LEAD_A0_KNEE_RPM * HALL_VELOCITY_RATIO + 0.5f))  // hall velocity unit = rpm x 4.474
+#define LEAD_IQ_FILTER_SHIFT     (4)   // IIR on Iq at each new measurement (about every 5 ms): tau = 5 ms x 2^shift = 80 ms (the noise on Iq is sigma = 28 counts)
+#define LEAD_VBAT_FILTER_SHIFT   (4)   // IIR on the battery voltage at 200 Hz: tau = 80 ms
+volatile uint16_t ui16_lead_a0_q8_8   = 1408;  // A0 = 7.73 deg x 65536 / 360
+volatile uint16_t ui16_lead_g_q19     = 88;    // G : units (65536/360 deg) per (hall velocity x ADC step of 87 mV), x 2^19 ; 88 = 0.00071 x 0.087 / (4.474 x 15) x 182.044 x 2^19 (keep < 2000)
+volatile uint16_t ui16_lead_kiq_q8    = 172;   // K : 0.0296 deg per count = 0.6732 units per unit of 15 bits, x 256
+volatile uint16_t ui16_lead_iq0_15b   = 120;   // IQ0 = 15 counts x 8 (chain friction at no load)
+static int32_t i32_iq_base_q4   = 0;           // filtered Iq (15 bits units x 16)
+static int32_t i32_vbat_base_q4 = 0;           // filtered battery voltage (ADC steps x 16)
 
 // ---------------------------------------------------
 // Fonctions utilitaires
@@ -464,7 +485,7 @@ static void init_lead_tables(void)
     tables_initialized = 1;
 }
 
-static uint16_t interpolate_lead_base_from_hall_velocity(uint16_t hall_vel)
+static uint16_t __attribute__((unused)) interpolate_lead_base_from_hall_velocity(uint16_t hall_vel)
 {
     if (hall_vel <= velocity_tab[0])
         return lead_base_q8_8[0];
@@ -799,10 +820,36 @@ void update_lead_angle(void)
     // ----------------------
     // Lead base interpolation based on pll velocity
     // ----------------------
+#if (LEAD_BASE_NEW == 1)
+    {
+        // hall velocity = rpm x 4.474 (max 5500 rpm = 24607) ; clamped so that the products below cannot overflow
+        uint32_t ui32_vel = (pll_velocity_used > 0) ? (uint32_t) pll_velocity_used : 0;
+        if (ui32_vel > 30000u) ui32_vel = 30000u;
+
+        // battery voltage (ADC steps of 87 mV), filtered here at 200 Hz
+        if (i32_vbat_base_q4 == 0)
+            i32_vbat_base_q4 = ((int32_t) ui16_adc_voltage) << 4;
+        else
+            i32_vbat_base_q4 += ((((int32_t) ui16_adc_voltage) << 4) - i32_vbat_base_q4) >> LEAD_VBAT_FILTER_SHIFT;
+        uint32_t ui32_vbat_adc = (uint32_t) ((i32_vbat_base_q4 + 8) >> 4);
+
+        // A0 (ramped at low speed) + G x erps x Vbat  -> ui16_lead_base_rpm_q8_8 (name kept for ucProbe)
+        uint32_t ui32_v_lim = (ui32_vel < LEAD_A0_KNEE_VEL) ? ui32_vel : LEAD_A0_KNEE_VEL;
+        uint32_t ui32_a0 = ((uint32_t) ui16_lead_a0_q8_8 * ui32_v_lim) / LEAD_A0_KNEE_VEL;
+        uint32_t ui32_gv = ((((ui32_vel * ui32_vbat_adc) >> 4) * (uint32_t) ui16_lead_g_q19) >> 15);
+        ui16_lead_base_rpm_q8_8 = (uint16_t) (ui32_a0 + ui32_gv);
+
+        // K x max(Iq - IQ0, 0) -> ui16_lead_base_current_q8_8 (name kept for ucProbe) ; Iq is filtered where it is measured (below)
+        int32_t i32_iq_excess = (i32_iq_base_q4 >> 4) - (int32_t) ui16_lead_iq0_15b;
+        if (i32_iq_excess < 0) i32_iq_excess = 0;
+        ui16_lead_base_current_q8_8 = (uint16_t) clamp32((i32_iq_excess * (int32_t) ui16_lead_kiq_q8) >> 8, 0, 65535);
+    }
+#else
     ui16_lead_base_rpm_q8_8 = interpolate_lead_base_from_hall_velocity((uint16_t)pll_velocity_used);
     // add more lead angle when current incease
     i16_adc_battery_current_for_lead_base = filter_i16((int16_t)ui8_adc_battery_current_filtered,i16_adc_battery_current_for_lead_base, 6);
     ui16_lead_base_current_q8_8 = (i16_adc_battery_current_for_lead_base * LEAD_ANGLE_Q8_8_PER_ADC_STEP); 
+#endif
     ui16_lead_base_total_q8_8 = ui16_lead_base_rpm_q8_8 + ui16_lead_base_current_q8_8;
     if (ui16_lead_base_total_q8_8 > (25<<8))ui16_lead_base_total_q8_8 = (25<<8); // do not exceed 25*360 /256 = 35°
 
@@ -819,6 +866,10 @@ void update_lead_angle(void)
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
+#if (LEAD_BASE_NEW == 1)
+        // Iq for the lead base: light IIR (tau = 80 ms) only on a new measurement, which removes the noise but follows the load faster than the correction (16 deg/s max)
+        i32_iq_base_q4 += ((Iq_filt << 4) - i32_iq_base_q4) >> LEAD_IQ_FILTER_SHIFT;
+#endif
         i32_id_sum = 0;
         i32_iq_sum = 0;
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter (must stay the last write: it restarts the accumulation in the PWM interrupt)
