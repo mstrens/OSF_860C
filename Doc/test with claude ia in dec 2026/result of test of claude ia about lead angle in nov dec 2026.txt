@@ -491,33 +491,22 @@ Iv_sigma 182 180
 Iw_sigma 180 174
 
 
+---------------------- tests de la meilleure formule pour calculer le lead
+
+Test fait avec field forwarding désactiver (angle max mis à 0 dans un define)
+Pour faire le test, on note toutes les données sf_xxx dans le uc_probe avec claude IA dans le nom
+Il faut aussi mettre le define sur testing et non normal running
+Pour démarer, il faut alors (dans uc probe) choisir un duty target testing (au dessus de 30) et un current target tesing > 0
+Pour arrêter, il faut mettre les 2 valeurs précitées à 0
+On peut changer le niveau de filtrage (sf_filter). En principe le mettre sur 10
+Comme les valeurs changent encore, il est bon de faire un reset (mettre à 1 dans Uc probe et puis après 10/20 sec de mettre hold à 1 pour figer les données et les noter
+
+Les résultats d'une série de tests 36V et 48V avec l'ancienne version du lead base utilisant une table fonction de erps et un terme en ID sont sur ggogle sheet.
+Les angles sont en dixième de degré. Certains I sont en xième d'amp d'autres sont peut être en unité ADC (à vérifier).
 
 
 
 
-lead_manual_offset
-
-sf_id_x10 
-sf_iq_x10 
-sf_imean_x10 
-sf_imag_x10 
-sf_imag_over_imean_x100 
-sf_id_over_iq_x1000 
-
-sf_psi_x10 
-sf_idc_x100 
-sf_duty_x1000 
-sf_lead_x10 
-sf_phi_x10 
-
-sf_r_x10 
-sf_r_cos_x10 
-sf_r_dt_x10 
-sf_id_sigma_x10 
-sf_iq_sigma_x10 
-sf_phase_sum_rms_x10 
-
-erps 
 
 
 
@@ -532,7 +521,7 @@ erps
 - vérifier en roulant si la correction automatiqe de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
 - faut il encore avoir un check sur un phase current basé sur IDc/duty si la mesure des Iu,Iv,Iw est correcte-
 - faut il activer l'interupt hardware (isr) is idc est trop élevé
-- remettre FW_LEAD_MAX_DEGREE à 10 si on veut pouvoir faire fonctionner le Feed forwarding.
+- remettre FW_LEAD_MAX_DEGREE à 6 si on veut pouvoir faire fonctionner le Feed forwarding.
 - si on garde une table pour lead angle l'initialiser dans main au lieu de systick (et ne pas utiliser de float -  gain de flash surtout?)
 • Le problème : Bien que init_lead_tables() ne soit appelée qu'une fois au démarrage, la présence de tableaux const float lead_base_deg[] et de calculs flottants (0.5f, 4.474f) force l'éditeur de liens ARM GCC à inclure les routines d'émulation flottante logicielle (__aeabi_fmul, __aeabi_fadd, __aeabi_f2uiz) en Flash, ce qui consomme facilement 1,5 à 3 Ko sur vos 32 Ko.
 • La correction : Remplacez lead_base_deg[] par un tableau pré-calculé en Q8.8 (const uint16_t lead_base_q8_8[]) et utilisez des constantes entières pour HALL_VELOCITY_RATIO (ex. 4581 >> 10 au lieu de 4.474f).
@@ -546,12 +535,9 @@ Double emploi et risque de désynchronisation sur ui8_adc_throttle_assist
 
 - se poser la question de savoir s'il faut un check sur le cas où le moteur tournerait encore après un timeout quand certaines données (current/duty?) sont à 0 comme cela est fait dans le version vlcd5 et qui donne l'erreur 9 je pense.
 
+Demander à claude de faire un manuel en anglais sur la façon de procéder pour faire les tests du lead, les unités des Sf, les points d'attention, les define à activer/vérifier avant de commencer...à ajouter à la doc
 
 Redemander à claude ia les corrections restant à faire (il y en avient des mineures au début, il y a eu aussi des suggestions qui avaient été reportées à plus tard - non tranchées)
-
-Question: 
-Pour une formule du lead de base, que penser de K0 + K1*erps + k2*Id + k3*arcsin(k4*erps*Iq/(D*Vbat))
-ou bien K0 + arctang(k1*erps) + arcsin(k4*erps*Iq/(D*Vbat))
 
 
 -----------------------
