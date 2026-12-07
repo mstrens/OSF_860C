@@ -989,6 +989,20 @@ static uint16_t t_ramp_up_delay = 0; // compteur en ticks de SysTick (1 tick = 1
 static bool duty_limit_active = false;
 static bool fault_current_rms = false;
 static bool fault_Idc_slow = false;
+// soft threshold of the battery current (15 bits): computed in ebike_app.c from the battery limit given by the display (same in street and off-road)
+volatile uint16_t ui16_idc_slow_warn_15b = CPROT_IDC_SLOW_WARN_HW_15B;
+
+// Soft protections: the code is latched for the display (ui8_tx_buffer[18]) but never replaces a fatal one (see current_protection.h).
+// The interrupts are masked during the test and the write because the fatal codes are written from interrupts.
+static void cprot_report_soft(uint8_t ui8_code)
+{
+    uint32_t ui32_primask = __get_PRIMASK();
+    __disable_irq();
+    if ((ui8_current_protection_code == CPROT_NONE) || (ui8_current_protection_code > CPROT_FATAL_LAST)) {
+        ui8_current_protection_code = ui8_code;
+    }
+    __set_PRIMASK(ui32_primask);
+}
 
 void systick_security_checks(void){
     duty_limit_active = false; // reset the general flag
@@ -1000,6 +1014,7 @@ void systick_security_checks(void){
         t_current_rms_persist++;
         if(t_current_rms_persist > 100) {
             t_current_rms_persist--;
+            if (!fault_current_rms) cprot_report_soft(CPROT_SOFT_PHASE_RMS); // only at the beginning of the protection
             fault_current_rms = true;
             duty_limit_active = true;
             t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
@@ -1007,11 +1022,12 @@ void systick_security_checks(void){
     } else t_current_rms_persist = 0;
 
     // Idc slow
-    // ui8_adc_battery_current_filtered is in TSDZ2 units (0..255) while IDC_SLOW_WARN is in 15 bits (<<5)
-    if( (((uint16_t) ui8_adc_battery_current_filtered) << 5) > IDC_SLOW_WARN) {
+    // ui8_adc_battery_current_filtered is in TSDZ2 units (0..255) while ui16_idc_slow_warn_15b is in 15 bits (<<5)
+    if( (((uint16_t) ui8_adc_battery_current_filtered) << 5) > ui16_idc_slow_warn_15b) {
         t_idc_slow_persist++;
         if(t_idc_slow_persist > 100){
             t_idc_slow_persist--;
+            if (!fault_Idc_slow) cprot_report_soft(CPROT_SOFT_IDC_SLOW); // only at the beginning of the protection
             fault_Idc_slow = true;
             duty_limit_active = true;
             t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
@@ -1070,6 +1086,11 @@ static uint8_t motor_phase_current_too_high(void) {
     return ((ui32_idc << 8) >= ((ui32_max + 1U) * (uint32_t) (ui16_duty >> 8))) ? 1 : 0;
 }
 
+// 1 while a soft current protection limits the duty (shown to the display with the overcurrent flag, see ebike_app.c)
+uint8_t systick_current_limit_active(void) {
+    return (fault_current_rms || fault_Idc_slow) ? 1 : 0;
+}
+
 void update_duty_cycle(void){
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
@@ -1085,7 +1106,7 @@ void update_duty_cycle(void){
     }
 
     // --- Application duty en fonction protection ---
-    if(fault_phase_current_peak || fault_idc_fast) {
+    if(fault_phase_current_peak || fault_idc_fast || fault_comparator) {
         ui16_g_duty_cycle = 0;
         return;
     }

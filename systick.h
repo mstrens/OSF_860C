@@ -63,24 +63,6 @@ void systick_security_checks(void);
 
 
 
-// ---- Current protections based on the current vector |I| = sqrt(alpha² + beta²) (Clarke) ----
-// For balanced currents |I| is the peak amplitude of the phase currents; it is never smaller than the largest phase current.
-// Units: ADC 12 bits counts (1 step = about 0.04 A on the Idc shunt; adapt to your phase shunt/amplifier).
-#define CURRENT_PEAK_TRIP_COUNTS  (1800)   // instantaneous |I| above this => motor disabled (needs a power off to reset)
-#if (CURRENT_PEAK_TRIP_COUNTS >= 2000)
-#error "CURRENT_PEAK_TRIP_COUNTS is too close to (or above) the ADC full scale (+/-2047): the protection could never fire"
-#endif
-#define CURRENT_PEAK_TRIP2        ((uint32_t)CURRENT_PEAK_TRIP_COUNTS * (uint32_t)CURRENT_PEAK_TRIP_COUNTS)   // |I|²
-// filtered |I|² above this (during 100 ms) => reduce power; same level as the former motor RMS check:
-// for a balanced sinus the sum of the 3 phase mean squares is 1.5 A², so A² = 2 * nominal² * ratio²
-#define CURRENT_RMS_WARN2         ((uint32_t)(PHASE_PEAK_ADC_NOMINAL * PHASE_PEAK_ADC_NOMINAL * IMOTOR_RMS_WARN_RATIO * IMOTOR_RMS_WARN_RATIO * 2.0))
-// no peak protection during this delay after reset (ADC conversions and bias are not available yet)
-#define PROTECTION_START_DELAY_MS (200)
-
-#define IDC_FAST_TRIP         (((uint16_t)(IDC_NOMINAL_AMPERE * IDC_FAST_TRIP_RATIO * 100.0 / 16.0)) << 5)     // 30A = 180 ADC 10 bit; here in 15 bits for IDC
-#define IDC_SLOW_WARN         (((uint16_t)(IDC_NOMINAL_AMPERE * IDC_SLOW_WARN_RATIO * 100.0 / 16.0)) << 5)    // 30A = 180 ADC 10 bit; here in 15 bits for IDC
-
-
-#define PHASE_RMS_ALPHA       8         // pour IIR: alpha = 1/256
+// Current protections: all the limits (CURRENT_PEAK_TRIP2, CURRENT_RMS_WARN2, IDC_FAST_TRIP, PROTECTION_START_DELAY_MS, PHASE_RMS_ALPHA, ...) are in current_protection.h (included by main.h)
 
 

@@ -317,6 +317,7 @@ volatile uint32_t ui32_Imag2_filt = 0;
 // For security checks : Flags fault shared with ebike.c
 volatile bool fault_phase_current_peak = false;
 volatile bool fault_idc_fast = false;
+volatile bool fault_comparator = false; // set by the VADC comparator interrupt (battery current above the hardware limit); never cleared
 
 // check which permutation are valid
 uint8_t debug_permutation = 0; // this field was used to test (with ucProbe) different permutation of I1,I2,I3 with IU, Iv,IW
@@ -562,7 +563,10 @@ inline __attribute__((always_inline)) uint32_t filtering_function(uint32_t ui32_
 
 
 void VADC0_G0_0_IRQHandler() {  // VADC is configured to compare the total current (12bits) with "1000" and generate an irq
-    ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT; // set the error to avoid that motor starts again
+    // A flag is used instead of a read-modify-write of ui8_m_system_state in an interrupt (an update could be lost or could overwrite a bit set
+    // at the same time in ebike_app.c). ebike_app.c sets ERROR_BATTERY_OVERCURRENT from this flag and does not restart the motor while it is set.
+    ui8_current_protection_code = CPROT_FATAL_COMPARATOR; // code for the display (one byte: atomic)
+    fault_comparator = true;
     // disable the motor
     ui8_motor_enabled = 0;
     motor_disable_pwm();
@@ -1141,6 +1145,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
     // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)
     if ((ui32_ms_counter > PROTECTION_START_DELAY_MS) && (ui32_Imag2 > CURRENT_PEAK_TRIP2)) {
+        if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK; // code for the display, only the first time
         fault_phase_current_peak = true;
         motor_disable_pwm();
         ui8_motor_enabled = 0;
@@ -1150,6 +1155,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     #ifndef DISABLE_IDC_FAST_PROTECTION
     // Idc fast protection
     if (ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
+        if (!fault_idc_fast) ui8_current_protection_code = CPROT_FATAL_IDC_FAST; // code for the display, only the first time
         fault_idc_fast = true;
         motor_disable_pwm();
         ui8_motor_enabled = 0;

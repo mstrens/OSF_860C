@@ -288,11 +288,9 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 
 // adc current (38 = 6A, 50 = 8A, 112 = 18A, 124 = 20A , 136 = 22A, 143 = 23A, 187 = 30A)
-#define ADC_10_BIT_BATTERY_EXTRACURRENT				50  //  8 amps
-// to restore to 143
-#define ADC_10_BIT_BATTERY_CURRENT_MAX				62	// value in ADC 143 = 23 amps // 1 = 0.16 Amp; 62= 10A
-
-#define ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX			187	// 30 amps // 1 = 0.16 Amp
+// The current limits (battery, phase, protections) are all in current_protection.h:
+// ADC_10_BIT_BATTERY_CURRENT_MAX and ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX are defined there (hardware limits).
+#include "current_protection.h"
 /*---------------------------------------------------------
  NOTE: regarding ADC battery current max
 
@@ -378,26 +376,9 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 
 
-// security checks added by mstrens (see use in systick.c and motor.c)
-#define PHASE_PEAK_ADC_NOMINAL     (800.0)     // not sure about the value; I do not know the shunt, gain of amp.
-                                              // ADC is 12 bit = max 4096; offset is about 2048; So max is about 2048
-                                              // initial value to test is 800
-#define PHASE_PEAK_TRIP_RATIO       (2.8)      // disable the motor when this limit is reached (need a power off to reset) (first value was 2.2)
-#define PHASE_RMS_WARN_RATIO       (1.8)       // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
-#define IMOTOR_RMS_WARN_RATIO       (1.5)      // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
-
-// to restore to 13
-#define IDC_NOMINAL_AMPERE          (6.0) // it was (13.0) before testing     // Amp
-#define IDC_FAST_TRIP_RATIO         (3.0)      // disable the motor when this limit is reached (need a power off to reset); first value was 2.5
-#define IDC_SLOW_WARN_RATIO         (2.0)      // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec); first value was 1.5
-
-#define RAMP_UP_DELAY_TICKS 2000  // 2000 ms Timer anti ramp up (avoid ramp up when soft error occured for some ms)
+// security checks on the currents (see use in systick.c and motor.c): all the limits, ratios, delays and the DISABLE_* switches are in current_protection.h
 
 // note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
-
-//======== next defines allows to disable some security checks on maximum current
-//#define DISABLE_PHASE_CURRENT_PEAK_PROTECTION
-//#define DISABLE_IDC_FAST_PROTECTION
 
 
 

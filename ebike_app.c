@@ -14,6 +14,7 @@
 #include "common.h"
 #include "adc.h"
 #include "systick.h"
+#include "current_protection.h"
 
 //#include "uart.h"
 
@@ -53,7 +54,6 @@ static uint16_t ui16_wheel_perimeter = 2050 ;               	// 26'' wheel: 2050
 static uint8_t ui8_wheel_speed_max = 25;                  		// 25 Km/h
 uint8_t ui8_pedal_torque_per_10_bit_ADC_step_x100 = 67;
 static uint8_t ui8_target_battery_max_power_div25 = 20;    		// 500W (500/25 = 20)
-static uint8_t ui8_target_battery_max_power_div25_temp = 0;
 static uint8_t ui8_optional_ADC_function = 0;               	// 0 = no function
 
 // system
@@ -72,7 +72,7 @@ static uint8_t ui8_field_weakening_feature_enabled = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
 static uint8_t ui8_battery_overcurrent_delay = 2;
-uint8_t ui8_adc_battery_overcurrent = (uint8_t)(ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT);
+uint8_t ui8_adc_battery_overcurrent = CPROT_BATT_FATAL_HW_STEPS; // fatal threshold of the filtered battery current; updated in update_current_limits()
 static uint16_t ui16_adc_voltage_shutdown = 0;
 static uint8_t ui8_voltage_shutdown_flag = 0;
 
@@ -90,6 +90,28 @@ uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
 uint8_t ui8_adc_battery_current_target = 0;
 uint8_t ui8_duty_cycle_target = 0;
 volatile uint16_t ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+
+// ---------------------------------------------------
+// Current protections reported to the display (see current_protection.h)
+//  - ui8_current_protection_code : last protection that occurred, latched until power off, sent in tx byte 18 instead of the lead angle
+//    (the fatal ones are written directly in motor.c and here, the soft ones in systick.c)
+//  - flag ERROR_BATTERY_OVERCURRENT in tx byte 19 : set for the fatal ones (in ui8_m_system_state) and, only while active, for the soft ones
+// ---------------------------------------------------
+volatile uint8_t ui8_current_protection_code = CPROT_NONE;
+
+// Current limits (called when a frame of the display arrives and every 25 ms because of the battery voltage).
+//  - the regulation of the duty uses min(battery limit of the display, power of the selected mode / battery voltage): the only limit that depends on the mode
+//  - the phase current limit is the hardware one (it protects the FETs and the motor, not the battery)
+//  - the protections (soft threshold in systick.c, fatal threshold here) are derived from the battery limit of the display, whatever the mode
+static void update_current_limits(void)
+{
+	// battery current limit given by the user (configuration frame), in ADC steps of 0.16 A, limited by the hardware
+	uint16_t ui16_cfg = cprot_batt_cfg_steps((uint16_t)(((uint16_t) ui8_battery_current_max * 100U) / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100));
+	ui8_adc_battery_current_max = (uint8_t) cprot_batt_reg_steps(ui16_cfg, ui8_target_battery_max_power_div25, ui16_battery_voltage_filtered_x1000);
+	ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+	ui8_adc_battery_overcurrent = (uint8_t) cprot_batt_fatal_steps(ui16_cfg);
+	ui16_idc_slow_warn_15b = (uint16_t) (cprot_batt_soft_steps(ui16_cfg) << 5);
+}
 
 extern volatile uint16_t ui16_adc_motor_phase_current;
 
@@ -624,20 +646,27 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	// to convert TSDZ8 steps in the same units as TSDZ2, we shoud take ADC *62/245,76 = 0,25 and divide by 4 (or >>2)
 	// current is available in gr0 ch1 result 8 in queue 0 p2.8 and/or in gr0 ch0 result in 12 (p2.8)
 	
-	// modified by mstrens (a reset was missing; we use the filtered value (based on moving average))
-	if (ui8_battery_overcurrent_delay > 0) {  // OVERCURRENT_DELAY
-		if ( ui8_adc_battery_current_filtered > ui8_adc_battery_overcurrent){ // 112+50 in tsdz2 (*0,16A) => 26A
-			ui8_error_battery_overcurrent_counter++;
+	// Fatal: filtered battery current above the threshold (derived from the battery limit of the display, see update_current_limits())
+	// during the delay of the display but at least CPROT_BATT_FATAL_MIN_DELAY_CYCLES x 25 ms (the check can no more be disabled by the display)
+	{
+		static uint8_t ui8_batt_overcurrent_reported = 0;
+		uint8_t ui8_delay = (ui8_battery_overcurrent_delay > CPROT_BATT_FATAL_MIN_DELAY_CYCLES) ? ui8_battery_overcurrent_delay : CPROT_BATT_FATAL_MIN_DELAY_CYCLES;
+		if ( ui8_adc_battery_current_filtered > ui8_adc_battery_overcurrent) {
+			if (ui8_error_battery_overcurrent_counter < 255) ui8_error_battery_overcurrent_counter++;
 		} else {
 			ui8_error_battery_overcurrent_counter = 0;
 		}
-		if (ui8_error_battery_overcurrent_counter >= ui8_battery_overcurrent_delay) {
-			//ui8_m_system_state |= ui8_error_battery_overcurrent;
+		if (ui8_error_battery_overcurrent_counter >= ui8_delay) {
+			if (!ui8_batt_overcurrent_reported) {
+				ui8_current_protection_code = CPROT_FATAL_BATT_OVERCURRENT; // code for the display, only the first time
+				ui8_batt_overcurrent_reported = 1;
+			}
 			ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ; 
 		}
 	}
 	// added by mstrens to use also checks done in motor.c (in ISR) that are only to protect controller (does not take care of user parameter in congig or 860c setup)
-	if (fault_phase_current_peak || fault_idc_fast) ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ;
+	// (the code for the display has already been written by the interrupt that set the flag)
+	if (fault_phase_current_peak || fault_idc_fast || fault_comparator) ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ;
 
 	// for debug
 	// calculate an average in mA (to find parameters giving lowest current)
@@ -723,21 +752,15 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	else if (!ui8_motor_enabled
 			&& (!ui8_brake_state)
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
-			&& (ui8_adc_battery_current_target > 0U)) {
+			&& (ui8_adc_battery_current_target > 0U)
+			&& (!fault_phase_current_peak) && (!fault_idc_fast) && (!fault_comparator)   // a protection interrupt may have stopped the motor just before the error bit is set above
+			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))) { // same errors as the ones that stop the motor
 		ui8_motor_enabled = 1;
 		motor_enable_pwm(); // other actions are done here like reset pll timeout, reset fw, reset duty cycle 
 	}
 
-	/*  is not in 860C tsdz2 version ?????
-	// current limit with power limit
-	ui8_adc_battery_current_max_temp_2 = (uint8_t)((uint32_t)(ui32_adc_battery_power_max_x1000_array[m_configuration_variables.ui8_street_mode_enabled]
-		/ ui16_battery_voltage_filtered_x1000));
-	
-	// set max battery current
-	ui8_adc_battery_current_max = ui8_min(ui8_adc_battery_current_max_temp_1, ui8_adc_battery_current_max_temp_2);
-			
-	mstest6=ui8_adc_battery_current_target;
-	*/
+	// the current limits depend on the battery voltage: recalculate them (before, they were only calculated when the power of the display changed)
+	update_current_limits();
 }
 
 
@@ -2707,40 +2730,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// battery max power target
 		ui8_target_battery_max_power_div25 = ui8_rx_buffer[6];
 		
-		// Apply hard safety limits to prevent dangerous power levels from display
-		#define MAX_SAFE_POWER_DIV25    48  // 1200W max hardware limit (48 * 25W)
-		
-		if (ui8_target_battery_max_power_div25 > MAX_SAFE_POWER_DIV25) {
-			ui8_target_battery_max_power_div25 = MAX_SAFE_POWER_DIV25;
+		// Apply the hardware limit to the power asked by the display
+		if (ui8_target_battery_max_power_div25 > CPROT_HW_POWER_MAX_DIV25) {
+			ui8_target_battery_max_power_div25 = CPROT_HW_POWER_MAX_DIV25;
 		}
 
-		// calculate max battery current in ADC steps
-		// from the received battery current limit & power limit
-		if (ui8_target_battery_max_power_div25 != ui8_target_battery_max_power_div25_temp) {
-			ui8_target_battery_max_power_div25_temp = ui8_target_battery_max_power_div25;
-			
-			// Temp1 based on battery_current_max received in configuration frame 
-			uint8_t ui8_adc_battery_current_max_temp_1 = (uint16_t)(ui8_battery_current_max * (uint8_t)100)
-					/ (uint16_t)BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-
-			// calculate max battery current in ADC steps from the received power limit
-			uint32_t ui32_battery_current_max_x100 = ((uint32_t) ui8_target_battery_max_power_div25 * 2500000)
-					/ ui16_battery_voltage_filtered_x1000;
-			uint8_t ui8_adc_battery_current_max_temp_2 = ui32_battery_current_max_x100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-
-			// set max battery current
-			ui8_adc_battery_current_max = ui8_min(ui8_adc_battery_current_max_temp_1, ui8_adc_battery_current_max_temp_2);
-			
-			// set max motor phase current
-			ui16_temp = (uint16_t)(ui8_adc_battery_current_max * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);
-			ui16_adc_motor_phase_current_max = (ui16_temp / ADC_10_BIT_BATTERY_CURRENT_MAX);
-			// limit max motor phase current if higher than configured hardware limit (safety)
-			if (ui16_adc_motor_phase_current_max > ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX) {
-				ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
-			}
-			// set limit battery overcurrent
-			ui8_adc_battery_overcurrent = ui8_adc_battery_current_max + ADC_10_BIT_BATTERY_EXTRACURRENT;
-		}
+		// the current limits are calculated from the battery limit of the configuration frame, the power of the selected mode and the battery voltage
+		update_current_limits();
 		
 		// walk assist parameter
 		ui8_walk_assist_parameter = ui8_rx_buffer[7];
@@ -2895,9 +2891,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			// so negative values will becomes 201, 203, 204, 205, 207
 			ui8_tx_buffer[18] = (2000U/14 + 1 + 256U) - ui8_lead_angle_temp; 
 		}
+		// the last current protection (latched) has the priority over the lead angle; 129..143 can not be produced by the lead angle encoding above
+		if (ui8_current_protection_code != CPROT_NONE) {
+			ui8_tx_buffer[18] = ui8_current_protection_code;
+		}
 
 		// system state
-		ui8_tx_buffer[19] = ui8_m_system_state;
+		// a soft current protection is shown with the existing overcurrent flag, only while it limits the duty (ui8_m_system_state itself is not changed)
+		ui8_tx_buffer[19] = ui8_m_system_state | (systick_current_limit_active() ? ERROR_BATTERY_OVERCURRENT : 0);
 
 		// send motor_current_x5
 		ui8_tx_buffer[20] = ui8_motor_current_filtered_x5;
@@ -2951,7 +2952,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// battery max current
 		//ebike_app_set_battery_max_current(ui8_rx_buffer[7]);
 		ui8_battery_current_max = ui8_rx_buffer[7];
-		ui8_target_battery_max_power_div25_temp = 0;
+		update_current_limits(); // the battery limit has changed
 
 		ui8_temp = ui8_rx_buffer[8];
 		ui8_startup_boost_enabled = ui8_temp & 1;
