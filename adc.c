@@ -4,7 +4,7 @@
  ***************************************/
 #include "adc.h"
 #include "xmc_vadc.h"
-
+#include "main.h"
 
 // we use 2 groups
 // master is group 1, slave is group 0
@@ -83,7 +83,7 @@ XMC_VADC_GROUP_CONFIG_t VADC_grp0_init =
     .conversion_mode_emux            = XMC_VADC_CONVMODE_12BIT      /* 12bit conversion Selected*/
   }, /* !< ICLASS-1 */
   .boundary0  = 0U,  /* Lower boundary value for Normal comparison mode*/
-  .boundary1  = 0U,  /* Upper boundary value for Normal comparison mode*/
+  .boundary1  = CPROT_COMPARATOR_COUNTS,  /* Upper boundary value for Normal comparison mode*/// value defined in current_protection
   .arbitration_round_length = (uint32_t) 0U,  // It was 0;  4 arbitration slots per round selected (tarb = 4*tadcd) */
   .arbiter_mode             = (uint32_t) XMC_VADC_GROUP_ARBMODE_ALWAYS, /*Determines when the arbiter should run. Here always*/
 };
@@ -265,7 +265,12 @@ XMC_VADC_CHANNEL_CONFIG_t VADC_grp0_ch1_init =
   .alternate_reference =  XMC_VADC_CHANNEL_REF_ALT_CH0,
 #endif
   .channel_priority = 3,
-  .sync_conversion = false // no need to specify it in slave group 
+  .sync_conversion = false, // no need to specify it in slave group
+  /* --- Add to allow an ISR when Idc (=channel 1) is to high --- */
+  .lower_boundary_select = XMC_VADC_CHANNEL_BOUNDARY_GROUP_BOUND0,
+  .upper_boundary_select = XMC_VADC_CHANNEL_BOUNDARY_GROUP_BOUND1,
+  .event_gen_criteria    = XMC_VADC_CHANNEL_EVGEN_OUTBOUND,
+  .boundary_flag_mode_ch1 = 1U // Enable the flag.
 };
 
 /* Torque ADC channel data configuration */ // will be assign to background (line 479)

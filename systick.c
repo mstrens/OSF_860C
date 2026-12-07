@@ -386,7 +386,6 @@ _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_
 
 // Field weakening via lead angle extension (controlled by display FW toggle)
 // All the field weakening (FW) logic is in update_field_weakening() below. ebike_app.c only gives the permission (ui8_field_weakening_enabled).
-#define FW_DUTY_MARGIN          5      // the duty is considered saturated when it is within this margin of ui8_pwm_duty_cycle_max (250 when the max is 255)
 #define FW_LEAD_MAX_DEGREE      0      // max FW offset in degrees (safety only: the real limit is the Id limit below); 0 = FW disabled (to test the lead correction alone) ; 6 is a first value to test the FW. Can also be changed at run time with ui16_fw_lead_max_q8_8 (1092 = 6 degrees)
 #define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick (10 deg/s) when the FW increases or decreases because of the duty
 #define FW_LEAD_STEP_FAST_DEGREE 0.15  // ramp down rate per tick (30 deg/s) when the permission is lost (never in one step)
@@ -399,6 +398,11 @@ _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
 #define FW_LEAD_STEP_Q8_8   ((int32_t)(FW_LEAD_STEP_DEGREE * (65536.0f / 360.0f) + 0.5f))
 #define FW_LEAD_STEP_FAST_Q8_8 ((int32_t)(FW_LEAD_STEP_FAST_DEGREE * (65536.0f / 360.0f) + 0.5f))
+// Absolute duty threshold (hardware voltage limit), independent of the software ui8_pwm_duty_cycle_max
+#define FW_DUTY_SAT        250 // duty units (0..255) // the duty is considered saturated when it above this max
+#define FW_DUTY_SAT_Q8     ((uint16_t) (FW_DUTY_SAT << 8))
+
+#define FW_DUTY_HYST 3   // neutral band (duty units) below the saturation threshold
 // hall velocity (rpm x 4.474 = erps x 67.1) per ADC voltage step (87 mV), x 256
 #define FW_VEL_PER_ADC_Q8   ((uint32_t)(FW_ERPS_PER_VOLT * (BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000 / 1000.0f) * 15.0f * HALL_VELOCITY_RATIO * 256.0f + 0.5f))
 #define LEAD_TOTAL_MAX_Q8_8 ((uint16_t)((LEAD_TOTAL_MAX_DEGREE * 65536L) / 360))
@@ -820,7 +824,8 @@ static void update_field_weakening(uint32_t ui32_vel, uint32_t ui32_vbat_adc)
     int32_t i32_fw = fw_lead_offset_q8_8;
     int32_t i32_max = (int32_t) ui16_fw_lead_max_q8_8;
     int32_t i32_id_f = i32_id_fw_q4 >> 4;                        // filtered Id (15 bits units), negative in FW
-    uint16_t ui16_duty = (uint16_t) (ui16_g_duty_cycle >> 8);    // 0..255
+    uint16_t ui16_duty_q8 = ui16_g_duty_cycle;                   // full resolution (duty x 256)
+    //uint16_t ui16_duty_max_q8 = (uint16_t) (((uint16_t) ui8_pwm_duty_cycle_max) << 8); 
     uint32_t ui32_vel_min = (ui32_vbat_adc * (uint32_t) ui16_fw_vel_per_adc_q8) >> 8;
 
     if (ui8_fw_reset_request != 0) {                             // the motor has just (re)started: no FW offset and no old Id
@@ -835,11 +840,14 @@ static void update_field_weakening(uint32_t ui32_vel, uint32_t ui32_vbat_adc)
         i32_fw -= FW_LEAD_STEP_FAST_Q8_8;                        // permission lost: leave progressively
     } else if ((-i32_id_f) > (int32_t) ui16_fw_id_max_15b) {
         i32_fw -= FW_LEAD_STEP_Q8_8;                             // too much reactive current: reduce
-    } else if (((ui16_duty + FW_DUTY_MARGIN) >= (uint16_t) ui8_pwm_duty_cycle_max) && (ui32_vel >= ui32_vel_min)) {
-        i32_fw += FW_LEAD_STEP_Q8_8;                             // duty saturated at a speed where the voltage is the limit
-    } else {
-        i32_fw -= FW_LEAD_STEP_Q8_8;                             // duty under the target (or speed too low): reduce
-    }
+    } else if (ui32_vel < ui32_vel_min) {
+        i32_fw -= FW_LEAD_STEP_Q8_8;                             // speed too low: the voltage is not the limit
+    } else if (ui16_duty_q8 >= FW_DUTY_SAT_Q8) {
+        i32_fw += FW_LEAD_STEP_Q8_8;                             // duty saturated: increase
+    } else if (ui16_duty_q8 < (FW_DUTY_SAT_Q8 - (FW_DUTY_HYST << 8))) {
+        i32_fw -= FW_LEAD_STEP_Q8_8;                             // duty clearly below the target: reduce
+    } 
+                                                                // else: neutral band, hold
     fw_lead_offset_q8_8 = clamp32(i32_fw, 0, i32_max);
 
     if (fw_lead_offset_q8_8 > 0)
@@ -1147,4 +1155,3 @@ void update_duty_cycle(void){
         }
     }    
 }
-

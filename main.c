@@ -232,40 +232,11 @@ int main(void)
      // we have to connect sr2 to vadc group1 queue, to activate trigering and to disable gating.
 
 
-    // mstrens : we configure vadc with infineon init instead of with bsp
+    // mstrens : we configure vadc with some code based on infineon init (but adapted) instead of with bsp
     pmsm_adc_module_init(); 
 
-    /*
-    //Here I overwite the config defined in device manage (and generated in cycfg_peripherals.c)     
-    const XMC_VADC_QUEUE_CONFIG_t vadc_0_group_0_queue_config2 =
-    {
-        .conv_start_mode = (uint32_t) XMC_VADC_STARTMODE_WFS,
-        .req_src_priority = (uint32_t) XMC_VADC_GROUP_RS_PRIORITY_3,
-        .src_specific_result_reg = (uint32_t) 0,
-        .trigger_signal = (uint32_t) XMC_VADC_REQ_TR_J, // XMC_VADC_REQ_TR_J = CCU8 SR3 = mid point , // XMC_VADC_REQ_TR_P, // use gate set up
-        .trigger_edge = (uint32_t) XMC_VADC_TRIGGER_EDGE_ANY,
-        .gate_signal = (uint32_t) XMC_VADC_REQ_GT_E, //use CCU8_ST3A = when timer is at mid period counting up
-        .timer_mode = (uint32_t) false,
-        .external_trigger = (uint32_t) true,
-    };
-    XMC_VADC_GROUP_QueueSetGatingMode(vadc_0_group_0_HW, (XMC_VADC_GATEMODE_t) XMC_VADC_GATEMODE_IGNORE);
-    XMC_VADC_GROUP_QueueInit(vadc_0_group_0_HW, &vadc_0_group_0_queue_config2);
 
-    const XMC_VADC_QUEUE_CONFIG_t vadc_0_group_1_queue_config2 = {
-            .conv_start_mode = (uint32_t) XMC_VADC_STARTMODE_WFS,
-            .req_src_priority = (uint32_t) XMC_VADC_GROUP_RS_PRIORITY_2,
-            .src_specific_result_reg = (uint32_t) 0,
-            .trigger_signal = (uint32_t) XMC_VADC_REQ_TR_I,  //XMC_VADC_REQ_TR_I = CCU8 SR2 = ONe match   // XMC_VADC_REQ_TR_P,  // use gate set up
-            .trigger_edge = (uint32_t) XMC_VADC_TRIGGER_EDGE_ANY,
-            .gate_signal = (uint32_t) XMC_VADC_REQ_GT_E, ////use CCU8_ST3A = when timer is at mid period counting up
-            .timer_mode = (uint32_t) false,
-            .external_trigger = (uint32_t) true,
-        };
-    XMC_VADC_GROUP_QueueSetGatingMode(vadc_0_group_1_HW, (XMC_VADC_GATEMODE_t) XMC_VADC_GATEMODE_IGNORE);
-    XMC_VADC_GROUP_QueueInit(vadc_0_group_1_HW, &vadc_0_group_1_queue_config2);
-    */
-
-    /* Start the temperature measurement */
+    /* Start the temperature measurement inside the XMC1302 because there is no external temperatue sensor on TSDZ8*/
     XMC_SCU_StartTempMeasurement();
 
     // **** load the config from flash
@@ -295,12 +266,15 @@ int main(void)
     //XMC_WDT_Service();
     
 
-        // set interrupt when current exceed 256 (10 bits) = 1024 (12 bits) = boundaries set in modus
-    // link event on group 0 channel 1 to group specific interrupt
-    // mstrens : this part has not yet been updated for infineon init
-    //XMC_VADC_GROUP_ChannelSetEventInterruptNode(vadc_0_group_0_HW, 1, XMC_VADC_SR_GROUP_SR0 );
-    //NVIC_SetPriority(VADC0_G0_0_IRQn,0); // interrupt for group specific event G0 SR0
-    //NVIC_EnableIRQ(VADC0_G0_0_IRQn);    
+        // set interrupt when current exceed 256 (10 bits) = 1024 (12 bits) = boundaries set in adc.c
+    // link event on group 0 channel 1 to group specific interrupt to allow ISR on Idc (battery current to high)
+    // 1. Link event on chanel 1 (group 0) to service request SR0
+    XMC_VADC_GROUP_ChannelSetEventInterruptNode(VADC_G0, VADC_I4_CHANNEL, XMC_VADC_SR_GROUP_SR0);
+    // 2. clear existing event (if any)
+    XMC_VADC_GROUP_ChannelClearEvent(VADC_G0, VADC_I4_CHANNEL);
+    // 3. set up highiest priority and enable vadc IRQ in NVIC
+    NVIC_SetPriority(VADC0_G0_0_IRQn, 0U);
+    NVIC_EnableIRQ(VADC0_G0_0_IRQn);  
     
     // set interrupt 
 //    NVIC_SetPriority(CCU40_1_IRQn, 0U); //capture hall pattern and slice 2 time when a hall change occurs
@@ -329,8 +303,7 @@ int main(void)
 
     
     // Enable Global Start Control CCU80  in a synchronized way
-    //XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    
+    //XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);    
     //XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
     /*
     uint32_t retry_start_counter = 10;

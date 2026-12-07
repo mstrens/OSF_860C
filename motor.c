@@ -563,6 +563,7 @@ inline __attribute__((always_inline)) uint32_t filtering_function(uint32_t ui32_
 
 
 void VADC0_G0_0_IRQHandler() {  // VADC is configured to compare the total current (12bits) with "1000" and generate an irq
+    XMC_VADC_GROUP_ChannelClearEvent(VADC_G0, VADC_I4_CHANNEL); // acquitte l'événement du canal Idc
     // A flag is used instead of a read-modify-write of ui8_m_system_state in an interrupt (an update could be lost or could overwrite a bit set
     // at the same time in ebike_app.c). ebike_app.c sets ERROR_BATTERY_OVERCURRENT from this flag and does not restart the motor while it is set.
     ui8_current_protection_code = CPROT_FATAL_COMPARATOR; // code for the display (one byte: atomic)

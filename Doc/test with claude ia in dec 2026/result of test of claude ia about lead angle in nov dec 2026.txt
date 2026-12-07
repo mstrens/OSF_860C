@@ -515,17 +515,641 @@ Les angles sont en dixième de degré. Certains I sont en xième d'amp d'autres 
 
 ---------------- à la fin retirer/commenter tous les debugs
 -est-il utile de calculer ui16_adc_motor_phase_current sur base du battery current / duty cycle si on mesure déjà des courants avec les shunts
-- exploiter le code déjà ajouté quand on pédale en arrière pour mettre à jour torque offset (toujours ou seulement si erreur de couple?)
-- revoir les codes qui sont bloquant et ceux qui devraient permettre de continuer
-- mettre à jour readme pour expliquer les paramètres qui ne servent plus comme startboot (peut être déjà fait?)
-- vérifier en roulant si la correction automatiqe de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
-- faut il encore avoir un check sur un phase current basé sur IDc/duty si la mesure des Iu,Iv,Iw est correcte-
-- faut il activer l'interupt hardware (isr) is idc est trop élevé
-- remettre FW_LEAD_MAX_DEGREE à 6 si on veut pouvoir faire fonctionner le Feed forwarding.
-- si on garde une table pour lead angle l'initialiser dans main au lieu de systick (et ne pas utiliser de float -  gain de flash surtout?)
-• Le problème : Bien que init_lead_tables() ne soit appelée qu'une fois au démarrage, la présence de tableaux const float lead_base_deg[] et de calculs flottants (0.5f, 4.474f) force l'éditeur de liens ARM GCC à inclure les routines d'émulation flottante logicielle (__aeabi_fmul, __aeabi_fadd, __aeabi_f2uiz) en Flash, ce qui consomme facilement 1,5 à 3 Ko sur vos 32 Ko.
-• La correction : Remplacez lead_base_deg[] par un tableau pré-calculé en Q8.8 (const uint16_t lead_base_q8_8[]) et utilisez des constantes entières pour HALL_VELOCITY_RATIO (ex. 4581 >> 10 au lieu de 4.474f).
+actuellement cela semble encore intervenir dans la régulation (ramp down) via la fonction motor_phase_current_too_high()
+Si on veut que cela intervienne dans la régulation du duty, ne faut il pas utiliser une autre variable basée sur Iu,Iv Iw
 
+- ne faut il pas adapter le FW pour qu'il fonctionne en changeant la condition id=0? de plus actuellement on bloque la correction mais sans dout pas le lead de base. n'y a il alrs interaction avec le lead FW ajouté?
+
+- ne faut il pas définir FW_DUTY_MARGIN en valeur par rapport à 255 (ou 254)  et non par rapport à pwmmax car durant les test on peut changer pwm max alors que cela ne change pas la table sinisoidale
+
+- exploiter le code déjà ajouté quand on pédale en arrière pour mettre à jour torque offset (toujours ou seulement si erreur de couple?)
+
+- mettre à jour readme pour expliquer les paramètres qui ne servent plus comme startboot (peut être déjà fait?), les nouveaux controles sur les courants, la différence entre power motor, power street mode et current battery.
+   aussi expliquer l'impact sur l'affichage (erreur soft => over current pendant 2 secondes les autres = erreurs permanentes; toutes restent visibles dans FOC dans le menu technical (priorité sur foc) mais un soft ne remplace pas un fatal
+- vérifier en roulant si la correction automatique de lead reste faible (si pas adapter le coefficient qui avait été déterminé)
+- faut il activer l'interupt hardware (isr) is idc est trop élevé et comment le faire
+- remettre FW_LEAD_MAX_DEGREE à 6 si on veut pouvoir faire fonctionner le Feed forwarding.
+- question : LEAD_TOTAL_MAX_DEGREE n'est il pas trop élevé
+- retirer la plupart des projet uc probe car les données ont changé
+
+- ici une remarque google IA concernant le FW en plus du fait qu'il y a aussi interaction avec Id qu'il faudrait éviter
+Actuellement, le FW monte si duty >= max - 5 et descend immédiatement si duty < max - 5.
+	• Problème : Le duty cycle va osciller de ±1 unité autour de max - 5 à 200 Hz (pompage entre montée et descente du FW).
+	• Solution : Créer une zone neutre (bande morte) de 2 ou 3 unités de duty :c
+#define FW_DUTY_MARGIN_HIGH  4  // Monte si duty >= max - 4 (ex: 251)
+#define FW_DUTY_MARGIN_LOW   8  // Descend seulement si duty < max - 8 (ex: 247)
+Utilisez le code avec précaution.
+Entre max - 8 et max - 4, i32_fw reste constant. Cela stabilisera énormément la vitesse de pointe et le courant \(I_{d}\).
+
+- de plus dans ebike_app il y a pour le FW un test qui semble incorrect sut throttle
+Bug A : La condition sur le throttle (!ui8_adc_throttle_assist) est toujours vraie !
+Regarde la fin de apply_throttle() (ligne 787) :
+c
+    ui8_adc_throttle_assist = 0;
+}
+La variable ui8_adc_throttle_assist est remise à 0 systématiquement à la fin de apply_throttle(). Donc au cycle suivant dans ebike_control_motor(), !ui8_adc_throttle_assist est toujours égal à 1, même si tu utilises l'accélérateur à fond !
+• Correction : Si tu veux vraiment interdire le FW avec l'accélérateur, teste plutôt (!ui8_throttle_adc_in) && (!ui8_throttle_virtual). (Note : techniquement, autoriser le FW avec l'accélérateur ne pose aucun problème non plus).
+
+Dans update_slow_filters(), sf_lead_corr_min_x10 et max sont mis à jour avant le calcul de sf_lead_corr_x10 (qui est tout en bas de la fonction). Pense à déplacer le calcul de sf_lead_corr_x10 juste avant ses tests min/max pour éviter un décalage d'un échantillon lors d'un sf_reset.
+
+- Dans systick.c, il y a aussi une régulation du duty cycle avec motor_phase_current_too_high().
+ Est-il logique de garder cette condition dans la régulation et si oui, ne faudrait il pas plutôt la baser sur le courant de phase calculé par Iu,Iv, Iw
+On pourrait avoir ceci
+#define CURRENT_PHASE_REG_MAX2 ((uint32_t)CPROT_PHASE_NOMINAL_COUNTS * (uint32_t)CPROT_PHASE_NOMINAL_COUNTS) // dans current_protection.h
+static uint8_t motor_phase_current_too_high(void) {
+    return (ui32_Imag2_filt > CURRENT_PHASE_REG_MAX2) ? 1 : 0;
+}
+(ou mettre ce code directement dans le if de systick et supprimer la fonction.
+Idéalement il semble qu'il faille aussi accélérer la pente de descente dans ce cas avec un test comme celui ci dans la boucle qui diminue le duty (calculer ui8_phase_over_limit juste avant)
+// Utiliser un pas rapide (ex: 512 = 2 unités de duty par ms, soit ~60 ms pour 50% de baisse) 
+        // si c'est le courant de phase qui déclenche la baisse, sinon garder le pas normal.
+        uint16_t ui16_step_down = ui8_phase_over_limit ? 512U : ui16_controller_duty_cycle_ramp_down_step;
+		if (ui16_g_duty_cycle > ui16_step_down) {
+            ui16_g_duty_cycle -= ui16_step_down;
+        } else {
+            ui16_g_duty_cycle = 0;
+        }
+
+Ou encore mieux pour avoir une descente fonction de l'ampleur du dépassemement.
+    // Dans update_duty_cycle() de systick.c :
+    uint8_t ui8_phase_over_limit = (ui32_Imag2_filt > CURRENT_PHASE_REG_MAX2) ? 1 : 0;
+
+    if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))
+            || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))
+            || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)
+            || ui8_phase_over_limit
+            || (ui16_adc_voltage < ui16_adc_voltage_cut_off)
+            || (ui8_brake_state)
+            ) {
+        
+        uint16_t ui16_step_down = ui16_controller_duty_cycle_ramp_down_step;
+
+        if (ui8_phase_over_limit) {
+            // Excès en comptes² (12 bits)
+            uint32_t ui32_excess = ui32_Imag2_filt - CURRENT_PHASE_REG_MAX2;
+            
+            // Gain proportionnel : >> 10 donne +1 pas tous les 1024 comptes²
+            // Plancher à 128 (~0.5 unité de duty/ms) pour garantir une réaction minimale
+            uint32_t ui32_prop_step = 128U + (ui32_excess >> 10);
+            
+            // Plafond à 2048 (~8 unités de duty/ms, soit 100% -> 0% en 32 ms) pour éviter les à-coups
+            if (ui32_prop_step > 2048U) {
+                ui32_prop_step = 2048U;
+            }
+            
+            // On garde le pas le plus rapide entre la demande normale et la protection phase
+            if (ui32_prop_step > ui16_step_down) {
+                ui16_step_down = (uint16_t)ui32_prop_step;
+            }
+        }
+
+        if (ui16_g_duty_cycle > ui16_step_down) {
+            ui16_g_duty_cycle -= ui16_step_down;
+        } else {
+            ui16_g_duty_cycle = 0;
+        }
+    }
+
+Pour le double seuil, google propose le code suivant
+// Seuil critique instantané (1 cycle) : ~74 A (1850 comptes, sous la saturation ADC de 2047)
+#define CURRENT_PEAK_CRITICAL_COUNTS  1850UL
+#define CURRENT_PEAK_CRITICAL2        (CURRENT_PEAK_CRITICAL_COUNTS * CURRENT_PEAK_CRITICAL_COUNTS)
+
+et 
+    #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
+    static uint8_t ui8_phase_peak_persist = 0;
+
+    if (ui32_ms_counter > PROTECTION_START_DELAY_MS) {
+        // 1. Coupure immédiate (1 cycle) en cas de court-circuit franc (> 1850 comptes)
+        // 2. Coupure après 3 cycles consécutifs (~158 us) au-dessus du seuil normal (1600 comptes)
+        if (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) {
+            ui8_phase_peak_persist = 3; // force le déclenchement immédiat
+        } else if (ui32_Imag2 > CURRENT_PEAK_TRIP2) {
+            if (ui8_phase_peak_persist < 3) ui8_phase_peak_persist++;
+        } else {
+            ui8_phase_peak_persist = 0;
+        }
+
+        if (ui8_phase_peak_persist >= 3) {
+            if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK;
+            fault_phase_current_peak = true;
+            motor_disable_pwm();
+            ui8_motor_enabled = 0;
+        }
+    } else {
+        ui8_phase_peak_persist = 0;
+    }
+    #endif
+Attention encore à remettre ui8_phase_peak_persist = 0 si motor_just_starting est vrai afin de repartir d'un état propre à chaque démarrage).
+ 
+---------------------------------------- adaptation pour brake,...motor disable.
+Pour pouvoir gérer un capteur de frein en faisant une réduction progressive au début suivi d'une coupure du PWM après un temps plus long (1 sec).
+// Dans ebike_app.c (boucle 25 ms / 40 Hz) :
+static uint8_t ui8_brake_duration_ticks = 0;
+
+if (ui8_brake_state) {
+    if (ui8_brake_duration_ticks < 255U) {
+        ui8_brake_duration_ticks++;
+    }
+} else {
+    ui8_brake_duration_ticks = 0;
+}
+
+// Condition d'arrêt matériel modifiée :
+if (ui8_motor_enabled
+    && ((ui8_brake_duration_ticks > 40U) // 40 * 25 ms = 1000 ms (vrai freinage, ignore les impulsions shift sensor de 200-800 ms)
+        || (ui8_m_system_state & ERROR_MOTOR_BLOCKED)
+        || (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
+        || (ui8_m_system_state & ERROR_THROTTLE)
+        || (ui8_m_system_state & ERROR_FATAL)
+        || (((ui16_motor_speed_erps == 0u) || (ui8_test_mode_flag == TESTING_MODE))
+            && (ui8_adc_battery_current_target == 0u)
+            && (ui16_g_duty_cycle == 0u)))) {
+    ui8_motor_enabled = 0;
+    motor_disable_pwm();
+}
+---------------  ici encore mieux pour avoir une modification des rampes de montée et descente
+Code pour ebike_app.c
+    // --- Gestion combinée Frein / Capteur de changement de vitesse (Shift Sensor) ---
+    static uint8_t ui8_brake_duration_ticks = 0;   // compte la durée d'appui (1 tick = 25 ms)
+    static uint8_t ui8_shift_recovery_ticks = 0;   // temporisation de reprise douce après shift
+
+    if (ui8_brake_state) {
+        if (ui8_brake_duration_ticks < 255U) {
+            ui8_brake_duration_ticks++;
+        }
+        // Si l'impulsion est courte (< 1s), on prépare une reprise douce au relâchement
+        if (ui8_brake_duration_ticks <= 40U) {
+            ui8_shift_recovery_ticks = 16U; // 16 * 25 ms = 400 ms de reprise progressive
+        } else {
+            ui8_shift_recovery_ticks = 0U;  // Vrai freinage prolongé (> 1s) : pas de reprise spéciale
+        }
+    } else {
+        ui8_brake_duration_ticks = 0U;
+    }
+
+    // Sécurité / coupure des consignes
+    if ((ui8_brake_state)
+      || (ui8_m_system_state & ERROR_MOTOR_BLOCKED)
+      || (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
+      || (ui8_m_system_state & ERROR_THROTTLE)
+      || (ui8_m_system_state & ERROR_FATAL)
+      || (!ui8_motor_enabled)
+      || (!ui8_assist_level_flag)
+      || ((ui8_m_system_state)&&(!ui8_assist_with_error_enabled))) {
+        ui8_controller_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT;
+        ui8_controller_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN;
+        ui8_controller_adc_battery_current_target = 0;
+        ui8_controller_duty_cycle_target = 0;
+    }
+    else {
+        // ... (garder les limites existantes sur current_max, target, duty_cycle_target) ...
+        if (ui8_adc_battery_current_max > ADC_10_BIT_BATTERY_CURRENT_MAX) {
+            ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
+        }
+        if (ui8_adc_battery_current_target > ui8_adc_battery_current_max) {
+            ui8_adc_battery_current_target = ui8_adc_battery_current_max;
+        }
+        if (ui8_duty_cycle_target > ui8_pwm_duty_cycle_max) {
+            ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;
+        }
+        if (ui8_duty_cycle_ramp_up_inverse_step < PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN) {
+            ui8_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN;
+        }
+        if (ui8_duty_cycle_ramp_down_inverse_step < PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN) {
+            ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN;
+        }
+
+        // Forcer une rampe de montée progressive juste après un changement de vitesse (400 ms)
+        // même si la vitesse du vélo est > 20 km/h (où set_motor_ramp() met normalement 24)
+        if (ui8_shift_recovery_ticks > 0U) {
+            ui8_shift_recovery_ticks--;
+            if (ui8_duty_cycle_ramp_up_inverse_step < 90U) {
+                ui8_duty_cycle_ramp_up_inverse_step = 90U; // ~1.2s pour 0->100%, évite le claquement de chaîne
+            }
+        }
+
+        ui8_controller_duty_cycle_ramp_up_inverse_step = ui8_duty_cycle_ramp_up_inverse_step;
+        ui8_controller_duty_cycle_ramp_down_inverse_step = ui8_duty_cycle_ramp_down_inverse_step;
+        ui8_controller_adc_battery_current_target = ui8_adc_battery_current_target;
+        ui8_controller_duty_cycle_target = ui8_duty_cycle_target;
+    }
+
+    // Désactivation matérielle du PWM : uniquement si le frein dure > 1s (40 * 25 ms)
+    if (ui8_motor_enabled
+        && ((ui8_brake_duration_ticks > 40U)
+            || (ui8_m_system_state & ERROR_MOTOR_BLOCKED)
+            || (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
+            || (ui8_m_system_state & ERROR_THROTTLE)
+            || (ui8_m_system_state & ERROR_FATAL)
+            || (((ui16_motor_speed_erps == 0u) || (ui8_test_mode_flag == TESTING_MODE))
+                && (ui8_adc_battery_current_target == 0u)
+                && (ui16_g_duty_cycle == 0u)))) {
+        ui8_motor_enabled = 0;
+        motor_disable_pwm();
+    }
+
+et dans systick voici la proposition de google ia
+
+Dans systick.c (descente en < 30 ms sur ui8_brake_state)
+
+Dans update_duty_cycle(), combinez le freinage rapide et votre régulation proportionnelle de phase :
+        uint16_t ui16_step_down = ui16_controller_duty_cycle_ramp_down_step;
+
+        if (ui8_brake_state) {
+            // Descente ultra-rapide pour soulager la chaîne en < 30 ms (65536 / 2200 = 29.7 ms)
+            ui16_step_down = 2200U;
+        } else if (ui8_phase_over_limit) {
+            uint32_t ui32_excess = ui32_Imag2_filt - CURRENT_PHASE_REG_MAX2;
+            uint32_t ui32_prop_step = 128U + (ui32_excess >> 10);
+            if (ui32_prop_step > 2048U) ui32_prop_step = 2048U;
+            if (ui32_prop_step > ui16_step_down) {
+                ui16_step_down = (uint16_t)ui32_prop_step;
+            }
+        }
+
+
+Synthèse des chronogrammes obtenus lors d'un passage de vitesse
+
+
+Phase	Durée	Action du contrôleur	Effet mécanique
+1. Début du mouvement de câble	0 → 30 ms	ui8_brake_state lu à 1 kHz ; step_down = 2200 ramène le duty cycle à 0.	La tension sur la chaîne disparaît avant qu'elle ne quitte le pignon.
+2. Changement de pignon	30 → 250 ms	PWM maintenu actif à duty = 0 (ui8_brake_duration_ticks <= 40).	La chaîne change de pignon sans contrainte ; la PLL reste verrouillée sur le rotor.
+3. Fin de l'impulsion capteur	250 → 650 ms	ui8_shift_recovery_ticks impose ramp_up_inverse_step = 90.	La puissance revient progressivement sur 400 ms, sans à-coup ni pic de courant.
+
+(Note : En TESTING_MODE, notez que la condition ((ui16_motor_speed_erps == 0u) || (ui8_test_mode_flag == TESTING_MODE)) coupera toujours le PWM dès que ui16_g_duty_cycle atteindra 0, ce qui est normal pour vos essais sur banc).
+xxxxx ici résumé de toutes les modif proposées par google
+
+
+A. current_protection.h
+
+Ajout des constantes pour la régulation de phase directe et le double seuil critique dans ISR1 :
+// Régulation de phase directe (basée sur |I|² filtré dans systick.c) : 40 A nominal = 1000 comptes
+#define CURRENT_PHASE_REG_MAX2        ((uint32_t)CPROT_PHASE_NOMINAL_COUNTS * (uint32_t)CPROT_PHASE_NOMINAL_COUNTS)
+
+// Seuil critique instantané (1 cycle PWM dans ISR1) : ~74 A (1850 comptes, sous la saturation ADC de 2047)
+#define CURRENT_PEAK_CRITICAL_COUNTS  1850UL
+#define CURRENT_PEAK_CRITICAL2        (CURRENT_PEAK_CRITICAL_COUNTS * CURRENT_PEAK_CRITICAL_COUNTS)
+
+(Note : Pensez également à repasser CPROT_TEST_SCALE_PERCENT à 100 pour les essais sur route).
+
+B. motor.c (CCU80_1_IRQHandler)
+
+Remplacement de la coupure fatale sur 1 échantillon par un double seuil (3 cycles à 1600 comptes pour filtrer les transitoires mécaniques/bruit, ou 1 cycle à 1850 comptes pour les courts-circuits) :
+    #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
+    static uint8_t ui8_phase_peak_persist = 0;
+
+    if (motor_just_starting) {
+        ui8_phase_peak_persist = 0;
+    }
+
+    if (ui32_ms_counter > PROTECTION_START_DELAY_MS) {
+        if (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) {
+            ui8_phase_peak_persist = 3; // Coupure immédiate (1 cycle) : court-circuit franc
+        } else if (ui32_Imag2 > CURRENT_PEAK_TRIP2) {
+            if (ui8_phase_peak_persist < 3) ui8_phase_peak_persist++; // Persistance 3 cycles (~158 us)
+        } else {
+            ui8_phase_peak_persist = 0;
+        }
+
+        if (ui8_phase_peak_persist >= 3) {
+            if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK;
+            fault_phase_current_peak = true;
+            motor_disable_pwm();
+            ui8_motor_enabled = 0;
+        }
+    } else {
+        ui8_phase_peak_persist = 0;
+    }
+    #endif
+
+
+C. systick.c (motor_phase_current_too_high et update_duty_cycle)
+
+1. Mesure directe du courant de phase (remplace l'estimation \(I_{bat}/Duty\)) :
+static uint8_t motor_phase_current_too_high(void) {
+    return (ui32_Imag2_filt > CURRENT_PHASE_REG_MAX2) ? 1 : 0;
+}
+2. Descente ultra-rapide sur frein/shift sensor et descente proportionnelle sur dépassement de phase dans update_duty_cycle() :
+    uint8_t ui8_phase_over_limit = motor_phase_current_too_high();
+
+    if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))
+            || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))
+            || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)
+            || ui8_phase_over_limit
+            || (ui16_adc_voltage < ui16_adc_voltage_cut_off)
+            || (ui8_brake_state)
+            ) {
+        uint16_t ui16_step_down = ui16_controller_duty_cycle_ramp_down_step;
+
+        if (ui8_brake_state) {
+            ui16_step_down = 2200U; // Coupure < 30 ms pour soulager la chaîne (shift sensor)
+        } else if (ui8_phase_over_limit) {
+            uint32_t ui32_excess = ui32_Imag2_filt - CURRENT_PHASE_REG_MAX2;
+            uint32_t ui32_prop_step = 128U + (ui32_excess >> 10);
+            if (ui32_prop_step > 2048U) ui32_prop_step = 2048U;
+            if (ui32_prop_step > ui16_step_down) {
+                ui16_step_down = (uint16_t)ui32_prop_step;
+            }
+        }
+
+        if (ui16_g_duty_cycle > ui16_step_down) {
+            ui16_g_duty_cycle -= ui16_step_down;
+        } else {
+            ui16_g_duty_cycle = 0;
+        }
+    }
+
+D. ebike_app.c (ebike_control_motor)
+
+Distinction entre une impulsion courte de shift sensor (< 1 s : maintien du PWM actif à duty = 0 + reprise douce sur 400 ms) et un vrai freinage (> 1 s : coupure matérielle du PWM) :
+    static uint8_t ui8_brake_duration_ticks = 0;
+    static uint8_t ui8_shift_recovery_ticks = 0;
+
+    if (ui8_brake_state) {
+        if (ui8_brake_duration_ticks < 255U) ui8_brake_duration_ticks++;
+        ui8_shift_recovery_ticks = (ui8_brake_duration_ticks <= 40U) ? 16U : 0U; // 400 ms si < 1s
+    } else {
+        ui8_brake_duration_ticks = 0U;
+    }
+
+    // Dans le bloc else (avant d'assigner ui8_controller_duty_cycle_ramp_up_inverse_step) :
+    if (ui8_shift_recovery_ticks > 0U) {
+        ui8_shift_recovery_ticks--;
+        if (ui8_duty_cycle_ramp_up_inverse_step < 90U) {
+            ui8_duty_cycle_ramp_up_inverse_step = 90U;
+        }
+    }
+
+    // Dans la condition d'arrêt matériel : remplacer (ui8_brake_state) par (ui8_brake_duration_ticks > 40U)   !!!!!!!!!!!!!!!!!!!!!!
+
+de plus google a suggéré:
+Pour synchroniser proprement la remise à zéro de ui8_phase_peak_persist dans motor.c, il faut la déclarer en variable globale static au niveau du fichier et la réinitialiser directement dans motor_enable_pwm() (ou dans ISR0 au moment où motor_just_starting est traité), car motor_just_starting passe à false dans ISR0 avant que ISR1 ne s'exécute.
+
+1. Synchronisation propre de ui8_phase_peak_persist dans motor.c
+
+Dans motor.c, placez la variable juste au-dessus de CCU80_1_IRQHandler (ou avec les autres drapeaux de sécurité vers la ligne 250) :
+// For security checks : Flags fault shared with ebike.c
+volatile bool fault_phase_current_peak = false;
+volatile bool fault_idc_fast = false;
+volatile bool fault_comparator = false;
+static uint8_t ui8_phase_peak_persist = 0; // persistence counter for phase peak protection (ISR1)
+Remettez-la à 0 dans motor_enable_pwm() (qui s'exécute avec les interruptions masquées) :
+void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    motor_just_starting = true;
+    ui8_phase_peak_persist = 0;
+    // ... reste de la fonction inchangé ...
+Et dans CCU80_1_IRQHandler (ISR1), utilisez simplement cette variable sans avoir à tester motor_just_starting :
+    #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
+    if (ui32_ms_counter > PROTECTION_START_DELAY_MS) {
+        if (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) {
+            ui8_phase_peak_persist = 3; // Immediate trip (1 PWM cycle): hard short-circuit
+        } else if (ui32_Imag2 > CURRENT_PEAK_TRIP2) {
+            if (ui8_phase_peak_persist < 3) ui8_phase_peak_persist++; // 3-cycle persistence (~158 us)
+        } else {
+            ui8_phase_peak_persist = 0;
+        }
+
+        if (ui8_phase_peak_persist >= 3) {
+            if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK;
+            fault_phase_current_peak = true;
+            motor_disable_pwm();
+            ui8_motor_enabled = 0;
+        }
+    } else {
+        ui8_phase_peak_persist = 0;
+    }
+    #endif
+
+2. Documentation en anglais prête à copier (ex. dans current_protection.h)
+/* =====================================================================================================
+ * PHASE CURRENT PROTECTION ARCHITECTURE & GEAR SHIFT SENSOR HANDLING
+ * =====================================================================================================
+ *
+ * 1. Staged phase current protections (nominal base = 40 A / 1000 12-bit ADC counts):
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | Stage / File              | Threshold         | Reaction time    | Action                             |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 1. Proportional reg.      | > 40 A            | ~13 ms (IIR)     | Duty cycle reduced proportionally  |
+ * |    (systick.c)            | (1000 counts)     |                  | to (|I|^2 - Imax^2) >> 10          |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 2. Soft protection        | > 52 A            | 100 ms           | Duty reduced by 1/8 per ms +       |
+ * |    (systick.c)            | (1300 counts)     |                  | ramp-up blocked for 2000 ms        |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 3. Fatal persistent       | > 64 A            | 3 PWM cycles     | Permanent PWM shutdown (filters    |
+ * |    (motor.c - ISR1)       | (1600 counts)     | (~158 us)        | mechanical shocks & 5.4 kHz noise) |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 4. Fatal critical         | > 74 A            | 1 PWM cycle      | Immediate PWM shutdown             |
+ * |    (motor.c - ISR1)       | (1850 counts)     | (< 53 us)        | (hard short-circuit protection)    |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ *
+ * 2. Gear shift timing diagram (Shift Sensor wired to IN_BRAKE_PIN):
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | Phase                     | Duration          | Controller & mechanical behavior                      |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 1. Cable movement         | 0 -> 30 ms        | IN_BRAKE_PIN sampled at 1 kHz; step_down = 2200 drops |
+ * |                           |                   | duty cycle to 0 in < 30 ms (unloads chain in time)    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 2. Derailleur shift       | 30 -> 250 ms      | PWM stays active at duty = 0 while duration < 1000 ms |
+ * |                           |                   | (PLL stays locked, no re-sync shock on recovery)      |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 3. Sensor pulse end       | 250 -> 650 ms     | Soft recovery window (400 ms) forcing ramp_up = 90    |
+ * |                           |                   | to prevent harsh chain re-engagement at high speed    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 4. Real braking (> 1 s)   | > 1000 ms         | If ui8_brake_state lasts > 40 ticks (1 s), call       |
+ * |                           |                   | motor_disable_pwm() (hardware safety shutdown)        |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ */
+ ------------------ question au sujet du pll et de la synchronisation des timers
+ Tu as tout à fait raison, et cette correction matérielle est essentielle : dans motor_disable_pwm(), seuls les 3 timers de phase (slices 0, 1, 2) sont arrêtés, tandis que le 4ᵉ timer (slice 3) continue de faire tourner ISR0 et ISR1 à 19 kHz.
+La PLL ne s'arrête donc pas pendant la coupure, mais c'est bien l'appel à motor_enable_pwm() lors de la reprise qui réinitialise brutalement la PLL (motor_just_starting = true → pll_init()) et provoque un resynchronisation brutale du 4ᵉ timer.
+Voici l'analyse complète corrigée en tenant compte de cette architecture matérielle :
+
+1. Ce qui se passe réellement avec les 4 timers CCU80
+
+• Pendant l'arrêt (motor_disable_pwm()) :
+	• Les timers de phase U, V, W sont arrêtés et leurs sorties passent à l'état passif bas (les 6 MOSFETs sont ouverts, donc zéro courant de freinage).
+	• Le timer 4 (slice 3) continue de tourner. ISR0 et ISR1 s'exécutent toujours à 19 kHz, et la PLL continue de suivre la position et la vitesse du rotor en temps réel.
+• Au redémarrage (motor_enable_pwm()) :
+	• Le choc logiciel (PLL) : motor_enable_pwm() met motor_just_starting = true. À l'exécution suivante d'ISR0, votre code exécute pll_init(), qui efface tout l'historique de la PLL (hall_transition_count = 0, vitesse = 0, intégrateur = 0). Même si le rotor tourne déjà vite, le moteur repart pendant 10 transitions Hall (près d'un demi-tour) en mode carré sans interpolation (Hall + 30°), ce qui génère un à-coup et un pic de courant \(I_{d}\) à la reprise.
+	• Le choc matériel (Timer 4 / VADC) : Le signal GSC80 remet à zéro simultanément les 4 timers pour les synchroniser. Si le timer 4 était au milieu de son cycle (par exemple juste avant ou juste après le déclenchement VADC de ISR1), ce reset brutal raccourcit ou allonge un cycle PWM, décalant l'échantillonnage ADC des courants et le cadencement de la PLL sur ce cycle.
+
+2. Pourquoi garder motor_enable = 1 (duty = 0) pendant le shift reste la meilleure solution
+
+En ne coupant pas le moteur (ui8_brake_duration_ticks <= 40U) pendant un changement de vitesse :
+1. Pas de pll_init() : motor_just_starting n'est jamais déclenché. hall_transition_count reste ≥ 10 et l'intégrateur de vitesse reste verrouillé sur le rotor.
+2. Pas de choc GSC80 sur le timer 4 : Les 4 timers restent parfaitement synchronisés en continu sans interruption de cycle PWM ni décalage VADC.
+3. Transition invisible : La reprise de puissance via la rampe douce (ui8_shift_recovery_ticks) se fait immédiatement en mode sinusoïdal pur.
+
+Le seul compromis à connaître à duty = 0 (PWM actif)
+
+• Quand le PWM reste actif avec ui16_g_duty_cycle = 0, les 3 phases sont commandées à 50 % (MIDDLE_SVM_TABLE), ce qui court-circuite les bobinages par les MOSFETs du bas.
+• Si vous continuez à pédaler vite pendant le changement de vitesse, le rotor est entraîné et génère un courant de freinage (celui que vous mesurez avec debug_Imag2_max). Sur un TSDZ8, ce léger frein aide à ralentir le plateau pour soulager la chaîne, mais il faut vérifier avec debug_Imag2_max qu'il reste modéré à haute cadence.
+
+3. Comment sécuriser aussi les vrais redémarrages (motor_enable_pwm())
+
+Pour les cas où le moteur a réellement été coupé (arrêt prolongé ou freinage > 1 s) et redémarre en roulant (roue libre), vous pouvez appliquer deux améliorations simples dans motor_enable_pwm() (motor.c) :
+1. Synchroniser le GSC80 sur la fin du cycle du Timer 4 :
+Attendre que le compteur du slice 3 soit tout près de sa fin de période (ex. en phase de comptage descendant juste avant 0, là où ISR0 va de toute façon se déclencher) avant d'envoyer GSC80 évite de tronquer un cycle VADC/PWM en cours.
+2. Ne pas effacer la vitesse PLL si elle est déjà valide :
+Dans ISR0, au lieu d'appeler un pll_init() complet lorsque motor_just_starting est vrai, si pll.hall_transition_count >= 10 (le rotor tournait encore et le timeout de 50 ms n'a pas expiré), vous pouvez conserver l'état de la PLL tel quel au lieu de la remettre à zéro.
+
+Scénario	Comportement recommandé	Impact sur le Timer 4 et la PLL
+Changement de vitesse (< 1 s)	Garder ui8_motor_enabled = 1 avec duty = 0	Aucun reset : Timer 4 et PLL tournent en continu sans aucun choc.
+Freinage long (> 1 s)	Appeler motor_disable_pwm()	Timers 0–2 coupés (zéro frein moteur), Timer 4 continue de suivre le rotor.
+Reprise après freinage long	motor_enable_pwm() synchronisé en fin de cycle du Timer 4 + conservation de l'état PLL si hall_transition_count >= 10	Aucun choc : Pas de troncature de cycle VADC ni de perte d'interpolation PLL.
+
+Si vous souhaitez intégrer l'amélioration sur motor_enable_pwm() pour les redémarrages en roulant, je peux vous écrire le bout de code exact pour :
+Synchroniser le déclenchement GSC80 sur la fin de période du slice 3 (en vérifiant le nom du registre du timer 4 dans vos headers)Préserver l'état de la PLL dans ISR0 lors d'un redémarrage à chaud
+Indiquez-moi si vous voulez que l'on regarde cela ensemble.
+--------- voici la proposition
+Voici les deux modifications précises dans motor.c pour éliminer le choc matériel sur le Timer 4 et préserver l'état de la PLL lors d'un redémarrage à chaud.
+
+1. Synchroniser GSC80 sur la fin de cycle du Timer 4 (motor_enable_pwm())
+
+Dans votre configuration CCU8 (comptage centré center-aligned jusqu'à PWM_COUNTER_MAX = 1680), le cycle se termine lorsque le compteur redescend vers 0 (c'est l'instant exact où ISR0 se déclenche).
+En attendant que le compteur du Timer 4 soit tout près de 0 (par exemple < 80 ticks, soit à moins de 1,25 µs de la fin du cycle) avant de masquer les interruptions et d'envoyer GSC80 :
+• Aucune conversion VADC en cours n'est tronquée (le déclenchement ADC a lieu au sommet du triangle à 1680, bien avant).
+• Le recalage temporel du Timer 4 est inférieur à 1,25 µs au lieu de pouvoir atteindre 52 µs (un cycle complet).
+Voici le code mis à jour pour motor_enable_pwm() dans motor.c :
+c
+void motor_enable_pwm(void) { // set posif with current position & restart the timers
+    motor_just_starting = true;
+    ui8_phase_peak_persist = 0;
+
+    static uint8_t debug_motor_enable_cnt = 0;
+    debug_motor_enable_cnt++;
+
+    // 1) Attendre la fin du cycle du Timer 4 (slice 3) : compteur proche de 0 en descente
+    //    Cela evite de tronquer une conversion VADC au milieu du cycle lors du reset GSC80.
+    //    (PWM_IRQ_TIMER_HW est le timer 4 utilise dans ISR0/ISR1; timeout de securite ~100 us)
+    uint32_t ui32_sync_timeout = 2000U;
+    while ((XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW) > 80U) && (--ui32_sync_timeout > 0U)) {
+        // attente active non bloquante pour les IRQ (< 52 us max)
+    }
+
+    // 2) Masquage des IRQ uniquement pour l'instant critique du declenchement (< 1 us)
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    vadc_flush_and_reload_queues();
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+    __set_PRIMASK(primask);
+
+    uint32_t retry_start_counter = 10;
+    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        retry_start_counter--;
+    }
+}
+Utilisez le code avec précaution.
+(Note : J'ai utilisé PWM_IRQ_TIMER_HW qui est déjà référencé dans votre ISR0 et ISR1 comme étant le timer de référence PWM).
+
+2. Préserver la PLL lors d'un redémarrage à chaud (CCU80_0_IRQHandler)
+
+Puisque le Timer 4 continue de tourner lorsque le moteur est désactivé (motor_disable_pwm()), la PLL continue de recevoir les fronts Hall et de calculer la vitesse tant que le rotor tourne. Si le rotor s'est arrêté plus de 50 ms, pll_on_pwm_tick() a déjà remis pll.hall_transition_count = 0 via le timeout.
+Ainsi, dans ISR0, lorsque motor_just_starting est vrai :
+• Si pll.hall_transition_count < 10 : Le moteur était arrêté (ou tournait trop lentement), on appelle pll_init() normalement.
+• Si pll.hall_transition_count >= 10 : Le rotor tourne déjà vite et la PLL est déjà verrouillée ! On ne rappelle pas pll_init(), ce qui permet de redémarrer instantanément en mode sinusoïdal interpolé sans repasser par les 10 transitions Hall de démarrage.
+Modifiez le bloc if (motor_just_starting) dans CCU80_0_IRQHandler (motor.c, autour de la ligne 545) comme suit :
+c
+    if (motor_just_starting) {  // is true at first run and at each motor_enable
+        motor_just_starting = false;
+        ui16_g_duty_cycle = 0;
+        ui8_fw_reset_request = 1; // field weakening: restart from 0 (done in systick.c)
+
+        // Si la PLL n'est pas deja verrouillee (moteur arrete ou timeout Hall > 50 ms atteint),
+        // on reinitialise completement la position et la PLL.
+        // Sinon (reprise en roulant / roue libre), on conserve l'etat actuel de la PLL pour eviter tout a-coup.
+        if (pll.hall_transition_count < 10U) {
+            valid_prev_hall_ticks = false;
+            ui8_curr_hall_pattern_local = read_hall_pattern();
+            ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];
+            ui16_curr_base_angle_q8_8 = ui16_base_sector_q8_8[ui8_curr_sector];
+            ui8_prev_sector = (ui8_curr_sector > 0) ? (ui8_curr_sector - 1) : 5;
+            pll_init();
+        }
+    }
+Utilisez le code avec précaution.
+
+Synthèse des gains de ces deux ajustements
+
+• Zéro troncature ADC : L'attente GetTimerValue(PWM_IRQ_TIMER_HW) > 80U garantit que les files VADC G0 et G1 sont vidées et rechargées pendant la zone calme de fin de cycle PWM, jamais pendant la conversion au sommet du triangle.
+• Reprise immédiate en roulant : Que ce soit après un freinage long (> 1 s) ou une coupure brève, si la roue entraîne encore le rotor (ou si vous pédalez), la PLL garde son verrouillage et son intégrateur intact.
+Souhaitez-vous que je vérifie un dernier détail avant vos essais sur le vélo ou le trainer, par exemple :
+• La direction de comptage de PWM_IRQ_TIMER_HW (pour confirmer que le timer descend bien vers 0 en fin de cycle et ne monte pas vers PWM_COUNTER_MAX)
+• L'ajout de ces deux points dans le bloc de documentation en anglais préparé précédemment
+Indiquez-moi comment vous souhaitez procéder.
+ Voici la doc mise à jour
+ /* =====================================================================================================
+ * PHASE CURRENT PROTECTION, GEAR SHIFT SENSOR & WARM RESTART ARCHITECTURE
+ * =====================================================================================================
+ *
+ * 1. Staged phase current protections (nominal base = 40 A / 1000 12-bit ADC counts):
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | Stage / File              | Threshold         | Reaction time    | Action                             |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 1. Proportional reg.      | > 40 A            | ~13 ms (IIR)     | Duty cycle reduced proportionally  |
+ * |    (systick.c)            | (1000 counts)     |                  | to (|I|^2 - Imax^2) >> 10          |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 2. Soft protection        | > 52 A            | 100 ms           | Duty reduced by 1/8 per ms +       |
+ * |    (systick.c)            | (1300 counts)     |                  | ramp-up blocked for 2000 ms        |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 3. Fatal persistent       | > 64 A            | 3 PWM cycles     | Permanent PWM shutdown (filters    |
+ * |    (motor.c - ISR1)       | (1600 counts)     | (~158 us)        | mechanical shocks & 5.4 kHz noise) |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ * | 4. Fatal critical         | > 74 A            | 1 PWM cycle      | Immediate PWM shutdown             |
+ * |    (motor.c - ISR1)       | (1850 counts)     | (< 53 us)        | (hard short-circuit protection)    |
+ * +---------------------------+-------------------+------------------+------------------------------------+
+ *
+ * 2. Gear shift timing diagram (Shift Sensor wired to IN_BRAKE_PIN):
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | Phase                     | Duration          | Controller & mechanical behavior                      |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 1. Cable movement         | 0 -> 30 ms        | IN_BRAKE_PIN sampled at 1 kHz; step_down = 2200 drops |
+ * |                           |                   | duty cycle to 0 in < 30 ms (unloads chain in time)    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 2. Derailleur shift       | 30 -> 250 ms      | PWM stays active at duty = 0 while duration < 1000 ms |
+ * |                           |                   | (PLL & Timer 4 run continuously, zero re-sync shock)  |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 3. Sensor pulse end       | 250 -> 650 ms     | Soft recovery window (400 ms) forcing ramp_up = 90    |
+ * |                           |                   | to prevent harsh chain re-engagement at high speed    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 4. Real braking (> 1 s)   | > 1000 ms         | If ui8_brake_state lasts > 40 ticks (1 s), call       |
+ * |                           |                   | motor_disable_pwm() (stops phase timers 0..2 only)    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ *
+ * 3. Warm restart synchronization (motor_enable_pwm() & ISR0 in motor.c):
+ *  - Timer 4 (slice 3) keeps running when phases 0..2 are disabled, so the PLL keeps tracking the rotor.
+ *  - Before asserting GSC80, motor_enable_pwm() waits for Timer 4 to be near the valley (< 80 ticks,
+ *    away from the 1680 peak) so VADC conversions are never truncated and Timer 4 sees no phase glitch.
+ *  - On motor_just_starting in ISR0, pll_init() is skipped if hall_transition_count >= 10 (rotor still
+ *    spinning within the 50 ms Hall timeout), preserving speed and angle lock for a smooth restart.
+ * =====================================================================================================
+ */
+
+!!!!!!!!!!! ce code n'exclut pas 2 ISR0 succesives.
+Il serait mieux d'appliquer le redémarrage dans une fenêtre descendante du timer comme avec le code suivant;
+    // 1) Attendre une fenetre calme a la fin de la phase DESCENDANTE du Timer 4 (slice 3) :
+    //    Compteur entre 40 et 120 ticks ET en descente (t2 < t1).
+    //    - Plafond a 120 ticks (~1.9 us avant 0) : evite tout decalage notable de periode et laisse ISR1 finir.
+    //    - Plancher a 40 ticks (~0.6 us avant 0) : laisse assez de cycles CPU pour masquer les IRQ et
+    //      declencher GSC80 AVANT que le timer n'atteigne 0 (evite de declencher deux ISR0 successifs).
+    uint32_t ui32_sync_timeout = 2000U;
+    uint16_t ui16_t1 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    uint16_t ui16_t2;
+    do {
+        ui16_t2 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+        if ((ui16_t2 >= 40U) && (ui16_t2 <= 120U) && (ui16_t2 < ui16_t1)) {
+            break;
+        }
+        ui16_t1 = ui16_t2;
+    } while (--ui32_sync_timeout > 0U);
+
+
+
+-----------------------
 - à examiner une remarque de google ia:
 
 Double emploi et risque de désynchronisation sur ui8_adc_throttle_assist
