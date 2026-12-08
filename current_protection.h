@@ -1,5 +1,71 @@
+
 /*
- * current_protection.h  -  PROPOSAL (to validate before the code is changed)
+ * current_protection.h
+ *
+ * All the limits and settings that concern the currents.
+ * Values below are given for CPROT_TEST_SCALE_PERCENT = 100 (update them if it changes).
+ * Units: phase = 12 bits ADC counts (25 counts per A, compared as |I|^2); battery "steps" = 0.16 A; "15b" = steps x 32.
+ *
+ * +------------+---------+----------------------------------+------------------------------------------------------+----------------+----------+---------+------+------+
+ * | Priority   | Type    | Field used                       | Compared to (value)                                  | Delay          | Done in  | Freq    | Code | Note |
+ * +------------+---------+----------------------------------+------------------------------------------------------+----------------+----------+---------+------+------+
+ * | regulation | phase   | ui32_Imag2_reg                   | > ui32_imag2_regul_max = CURRENT_REG2 (1000^2, 40 A) | none           | systick  | 1 kHz   | -    |  1   |
+ * | regulation | battery | ui8_adc_battery_current_filtered | > ui8_controller_adc_battery_current_target (var.)   | none           | systick  | 1 kHz   | -    |  2   |
+ * +------------+---------+----------------------------------+------------------------------------------------------+----------------+----------+---------+------+------+
+ * | soft       | phase   | ui32_Imag2_filt                  | > CURRENT_RMS_WARN2 (1300^2, 52 A)                   | > 100 ms       | systick  | 1 kHz   | 135  |  3   |
+ * | soft       | battery | ui8_adc_battery_current_filtered | x 32 > ui16_idc_slow_warn_15b (max 150 st., 24 A)    | > 100 ms       | systick  | 1 kHz   | 136  |  4   |
+ * +------------+---------+----------------------------------+------------------------------------------------------+----------------+----------+---------+------+------+
+ * | fatal      | battery | ui8_adc_battery_current_filtered | > ui8_adc_battery_overcurrent (max 183 st., 29.3 A)  | >= 8 x 25 ms   | ebike    | 40 Hz   | 132  |  5   |
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_TRIP2 (1600^2, 64 A)                  | counter = 3    | ISR1     | ~19 kHz | 130  |  6   |
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_CRITICAL2 (1850^2, 74 A)              | none           | ISR1     | ~19 kHz | 133  |  7   |
+ * | fatal      | battery | ui32_adc_battery_current_15b     | > IDC_FAST_TRIP (10400, 52 A)                        | none           | ISR1     | ~19 kHz | 131  |  7   |
+ * | fatal      | battery | VADC conversion result           | > CPROT_COMPARATOR_COUNTS (1625, 65 A)               | none           | ISR VADC | event   | 129  |  8   |
+ * +------------+---------+----------------------------------+------------------------------------------------------+----------------+----------+---------+------+------+
+ *
+ * Notes
+ *  1. Duty ramp down, at least 1 duty unit per ms. Filter of 32 PWM periods (about 1.7 ms). Limits the motor current.
+ *  2. Duty ramp down; ramp up only when the current is below the target. The target never exceeds min(battery max of the display,
+ *     power of the mode / Vbat, hardware max = 78 steps, 12.5 A). Only the regulation depends on the mode.
+ *  3. Filter of 256 PWM periods (about 13 ms). Action of the soft protections: duty reduced by about 1/64 per ms while the cause
+ *     lasts, no ramp up during RAMP_UP_DELAY_TICKS (2000 ms), overcurrent flag on the display during this time.
+ *  4. Threshold = max(115 % of the battery max of the display, battery max + 2 A). Same action as note 3.
+ *  5. Threshold = max(140 % of the battery max of the display, battery max + 5 A). The delay is longer if the display asks for it.
+ *  6. Counter: +1 above the threshold, -1 below. Not active during PROTECTION_START_DELAY_MS (200 ms) after reset.
+ *  7. First sample above the threshold. Not active during PROTECTION_START_DELAY_MS (200 ms) after reset.
+ *  8. Hardware comparison, last resort (the threshold must be set in adc.c).
+ *
+ * Fatal = PWM stopped until the power is switched off. Soft = recovers by itself.
+ * Display: ERROR_BATTERY_OVERCURRENT (tx byte 19) for soft and fatal + the code in tx byte 18 (latched until power off,
+ * write 0 with ucProbe to clear it). A soft code never replaces a fatal one.
+ * Not implemented: CPROT_SOFT_REG_FAIL (137), battery current above 150 % of the regulation current during 1000 ms.
+ *
+ *
+ * Here the values with another CPROT_TEST_SCALE_PERCENT
+ * Values below are given for CPROT_TEST_SCALE_PERCENT = 60 (update them if it changes).
+ * Units: phase = 12 bits ADC counts (25 counts per A, compared as |I|^2); battery "steps" = 0.16 A; "15b" = steps x 32.
+ *
+ * +------------+---------+----------------------------------+-----------------------------------------------------+----------------+----------+---------+------+------+
+ * | Priority   | Type    | Field used                       | Compared to (value)                                 | Delay          | Done in  | Freq    | Code | Note |
+ * +------------+---------+----------------------------------+-----------------------------------------------------+----------------+----------+---------+------+------+
+ * | regulation | phase   | ui32_Imag2_reg                   | > ui32_imag2_regul_max = CURRENT_REG2 (600^2, 24 A) | none           | systick  | 1 kHz   | -    |  1   |
+ * | regulation | battery | ui8_adc_battery_current_filtered | > ui8_controller_adc_battery_current_target (var.)  | none           | systick  | 1 kHz   | -    |  2   |
+ * +------------+---------+----------------------------------+-----------------------------------------------------+----------------+----------+---------+------+------+
+ * | soft       | phase   | ui32_Imag2_filt                  | > CURRENT_RMS_WARN2 (780^2, 31.2 A)                 | > 100 ms       | systick  | 1 kHz   | 135  |  3   |
+ * | soft       | battery | ui8_adc_battery_current_filtered | x 32 > ui16_idc_slow_warn_15b (max 91 st., 14.6 A)  | > 100 ms       | systick  | 1 kHz   | 136  |  4   |
+ * +------------+---------+----------------------------------+-----------------------------------------------------+----------------+----------+---------+------+------+
+ * | fatal      | battery | ui8_adc_battery_current_filtered | > ui8_adc_battery_overcurrent (max 109 st., 17.4 A) | >= 8 x 25 ms   | ebike    | 40 Hz   | 132  |  5   |
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_TRIP2 (960^2, 38.4 A)                | counter = 3    | ISR1     | ~19 kHz | 130  |  6   |
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_CRITICAL2 (1110^2, 44.4 A)           | none           | ISR1     | ~19 kHz | 133  |  7   |
+ * | fatal      | battery | ui32_adc_battery_current_15b     | > IDC_FAST_TRIP (6240, 31.2 A)                      | none           | ISR1     | ~19 kHz | 131  |  7   |
+ * | fatal      | battery | VADC conversion result           | > CPROT_COMPARATOR_COUNTS (975, 39 A)               | none           | ISR VADC | event   | 129  |  8   |
+ * +------------+---------+----------------------------------+-----------------------------------------------------+----------------+----------+---------+------+------+
+ *
+ */
+
+
+
+/*
+ * current_protection.h
  *
  * All the limits and settings that concern the currents are grouped here.
  *
@@ -15,22 +81,24 @@
  *
  *   battery :  regulation I_reg  <  soft = 115 % of the battery max during 100 ms  <  fatal filtered = 140 % during >= 200 ms
  *              <  fatal instantaneous (ISR)  <  hardware comparator
- *   phase   :  regulation = hardware nominal  <  soft = nominal x 1.3 during 100 ms  <  fatal peak = nominal x 1.6 (below the ADC full scale)
+ *   phase   :  regulation = hardware nominal (measured with Iu, Iv, Iw)  <  soft = nominal x 1.3 during 100 ms
+ *              <  fatal persistent = nominal x 1.6  <  fatal critical = nominal x 1.85 (below the ADC full scale)
  *
  * Time: the soft and fatal protections only protect against failures and the electronics (100 ms .. 0.5 s).
  * The sustained current (heating of the motor) is limited by the regulation level, which must be a level that the motor can stand.
  *
  * Summary of the delays (PWM period = about 53 us at 19 kHz; systick = 1 ms; ebike_app control = 25 ms):
- *   fatal, critical phase |I|           : first sample above CURRENT_PEAK_CRITICAL2 (ISR1, every PWM period)        -> PWM stopped at once (no peak protection during the first 200 ms after reset)
- *   fatal, persistent phase |I|         : counter (+1 above CURRENT_PEAK_TRIP2, -1 below) reaches CURRENT_PEAK_PERSIST_CYCLES (ISR1) -> PWM stopped
- *   fatal, instantaneous battery current: first sample above IDC_FAST_TRIP (ISR1, every PWM period)                  -> PWM stopped at once
+ *   regulation, phase |I|               : |I|^2 filtered over 32 PWM periods (about 1.7 ms) above CURRENT_REG2 (systick) -> ramp down, at least 1 duty unit per ms
+ *   fatal, critical phase |I|           : first sample above CURRENT_PEAK_CRITICAL2 (ISR1, every PWM period) -> PWM stopped at once, code 133 (no peak protection during the first 200 ms after reset)
+ *   fatal, persistent phase |I|         : counter (+1 above CURRENT_PEAK_TRIP2, -1 below) reaches CURRENT_PEAK_PERSIST_CYCLES (ISR1) -> PWM stopped, code 130
+ *   fatal, instantaneous battery current: first sample above IDC_FAST_TRIP (ISR1, every PWM period) -> PWM stopped at once, code 131 (not during the first 200 ms after reset)
  *   fatal, hardware comparator          : battery current conversion above CPROT_COMPARATOR_COUNTS (VADC interrupt)  -> PWM stopped at once
  *   soft, phase |I|                     : |I|^2 filtered by an IIR of 256 PWM periods (about 13 ms), then above CURRENT_RMS_WARN2 during 100 ms (systick)
  *   soft, battery current               : filtered battery current above the soft threshold during 100 ms (systick)
- *   after a soft detection              : duty reduced by about 1/8 per ms while the cause lasts; no duty ramp up during 2000 ms (RAMP_UP_DELAY_TICKS);
+ *   after a soft detection              : duty reduced by about 1/64 per ms while the cause lasts; no duty ramp up during 2000 ms (RAMP_UP_DELAY_TICKS);
  *                                         the overcurrent flag stays on the display during these 2000 ms
  *   fatal, filtered battery current     : above the fatal threshold during at least 8 x 25 ms = 200 ms (ebike_app)
- *   optional, regulation failure        : battery current above 150 % of the regulation current during 1000 ms (soft)
+ *   optional, regulation failure        : NOT IMPLEMENTED (battery current above 150 % of the regulation current during 1000 ms, soft)
  *   display code (byte 18)              : latched until the power is switched off (write 0 with ucProbe to clear it)
  *
  * Display: ERROR_BATTERY_OVERCURRENT (tx byte 19) for all of them + a code in tx byte 18 (see below). E04 motor blocked is not concerned.
@@ -91,8 +159,9 @@
 #define CURRENT_PEAK_TRIP2                ((uint32_t)CPROT_PHASE_PEAK_COUNTS * (uint32_t)CPROT_PHASE_PEAK_COUNTS)    // |I|^2 compared in the ISR
 #define CURRENT_PEAK_CRITICAL2            ((uint32_t)CPROT_PHASE_CRITICAL_COUNTS * (uint32_t)CPROT_PHASE_CRITICAL_COUNTS) 
 #define CURRENT_RMS_WARN2                 ((uint32_t)CPROT_PHASE_SOFT_COUNTS * (uint32_t)CPROT_PHASE_SOFT_COUNTS)    // filtered |I|^2 compared in systick
-// regulation of the phase current: today estimated with Idc / duty = 0.75 x m x I = 0.825 x duty x I (in 10 bits steps of 0.16 A), the hardware nominal whatever the mode
-#define ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX   ((uint16_t)((CPROT_HW_PHASE_NOMINAL_X10 * 10UL * 825UL / 1000UL) / CPROT_BATT_A_PER_STEP10_X100))   // 40 A -> 206
+// regulation of the phase current (systick): filtered |I|^2 measured with Iu, Iv, Iw, limited to the hardware nominal whatever the mode
+#define CURRENT_REG2                      ((uint32_t)CPROT_PHASE_NOMINAL_COUNTS * (uint32_t)CPROT_PHASE_NOMINAL_COUNTS)
+#define PHASE_REG_ALPHA                   5        // IIR of |I|^2 used by the regulation: 32 PWM periods = about 1.7 ms
 #define ADC_10_BIT_BATTERY_CURRENT_MAX       (CPROT_HW_BATT_CURRENT_MAX_STEPS)   // hardware limit only. The bench limit is ui8_battery_current_target_testing (no more edit of this file)
 // battery instantaneous (15 bits value = 10 bits steps << 5) and comparator (12 bits counts)
 #define CPROT_HW_BATT_FAST_TRIP_X10       (CPROT_HW_PHASE_NOMINAL_X10 * CPROT_HW_BATT_FAST_PERCENT_OF_PHASE / 100)   // 40 A -> 52 A
@@ -169,13 +238,14 @@ static inline uint16_t cprot_batt_reg_steps(uint16_t cfg_steps, uint8_t power_di
  *
  *    Free codes are kept between the fatal ones and the soft ones, and after the soft ones, so that codes can be added without renumbering.
  * ===================================================================================================== */
-#define CPROT_NONE                        0
+
+ #define CPROT_NONE                        0
 // fatal: PWM stopped until the power is switched off
 #define CPROT_FATAL_COMPARATOR            129      // (displayed ~181) VADC comparator (motor.c)
-#define CPROT_FATAL_PHASE_PEAK            130      // (~182) peak of the phase current (motor.c, ISR1)
+#define CPROT_FATAL_PHASE_PEAK            130      // (~182) persistent peak of the phase current, above CURRENT_PEAK_TRIP2 (motor.c, ISR1)  
 #define CPROT_FATAL_IDC_FAST              131      // (~183) instantaneous battery current (motor.c, ISR1)
 #define CPROT_FATAL_BATT_OVERCURRENT      132      // (~185) filtered battery current (ebike_app.c)
-//                                        133      // reserved for a future fatal code
+#define CPROT_FATAL_PHASE_CRITICAL        133      // (~186) one sample of the phase current above CURRENT_PEAK_CRITICAL2 (motor.c, ISR1)
 //                                        134      // reserved for a future fatal code
 #define CPROT_FATAL_LAST                  134      // codes 129..134 are fatal (a soft code never replaces them)
 // soft: duty limited, recovers by itself

@@ -20,7 +20,6 @@ extern volatile uint16_t ui16_cadence_reverse_ref_counter;
 extern volatile uint16_t ui16_wheel_speed_sensor_ticks;
 extern volatile uint32_t ui32_wheel_speed_sensor_ticks_total;
 
-extern volatile uint16_t ui16_adc_motor_phase_current; // mstrens: it was uint8 in original code
 
 extern volatile uint16_t ui16_adc_voltage;
 

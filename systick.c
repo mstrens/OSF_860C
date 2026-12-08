@@ -35,7 +35,6 @@ volatile uint16_t ui16_cadence_reverse_ref_counter = 0; // count reverse PAS (to
 uint8_t lead_angle_multiplicator = 64;
 
 // battery current variables
-volatile uint16_t ui16_adc_motor_phase_current = 0; // mstrens: it was uint8 in original code
 
 // ADC Values
 volatile uint16_t ui16_adc_voltage = 0;
@@ -293,24 +292,6 @@ void SysTick_Handler(void) {
      //ui16_adc_voltage  = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , 4 ) & 0x0FFF) >> 2; // battery gr1 ch6 result 4
     // changed to take care of infineon VADC init (result in reg 6)
     ui16_adc_voltage = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_VDC_RESULT_REG ) & 0x0FFF) >> 2; // battery gr1 ch6 result 6
-
-    //      5) get ui16_g_motor_phase_current (used to reduced duty cycle in systick and to get an error in ebike_app.c)
-    // The limit in update_duty_cycle() is checked by motor_phase_current_too_high() without division; this value is only used for the display (ebike_app.c, every 25 msec),
-    // so the division is done only every 25 msec (the hardware divider masks the interrupts for about 1 usec).
-    static uint8_t ui8_phase_current_div = 0;
-    if (++ui8_phase_current_div >= 25) {
-        ui8_phase_current_div = 0;
-        if (ui16_g_duty_cycle > 0) {
-            // calculate phase current.
-            if (ui16_g_duty_cycle > (2<<8)) {
-                ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_filtered) << 8)) / (ui16_g_duty_cycle >> 8);
-            } else {
-                ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_filtered;
-            }
-        } else {
-            ui16_adc_motor_phase_current = 0;
-        }
-    }
 
     //     6) get brake state-
     ui8_brake_state = XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0; // Low level means that brake is on
@@ -1065,8 +1046,7 @@ void systick_security_checks(void){
 // check if to decrease, increase or maintain duty cycle
 //note:
 // ui8_adc_battery_current_filtered is calculated just here above
-// ui16_adc_motor_phase_current_max = 135 per default for TSDZ2 (13A *100/16) *187/112 = battery_current convert to ADC10bits *and ratio between adc max for phase and for battery
-//        is initiaded in void ebike_app_init(void) in ebyke_app.c
+// phase current: measured with Iu, Iv, Iw (ui32_Imag2_reg), see current_protection.h
 
 
 // every 25ms ebike_app_controller fills
@@ -1082,17 +1062,6 @@ uint16_t ui16_controller_duty_cycle_ramp_up_step= 0;
 uint16_t ui16_controller_duty_cycle_ramp_down_step= 0;
 
 uint32_t debug_duty_limit_active_cnt = 0;
-
-// Same result as (phase current > ui16_adc_motor_phase_current_max) with phase current = (Idc << 8) / (duty >> 8) (integer division), but without division:
-// floor(A / d) > M  <=>  A >= (M + 1) * d.  For a duty <= 2 the phase current is the battery current; for a duty of 0 it is 0.
-static uint8_t motor_phase_current_too_high(void) {
-    uint16_t ui16_duty = ui16_g_duty_cycle;
-    uint32_t ui32_idc = ui8_adc_battery_current_filtered;
-    uint32_t ui32_max = ui16_adc_motor_phase_current_max;
-    if (ui16_duty == 0) return 0;
-    if (ui16_duty <= (2<<8)) return (ui32_idc > ui32_max) ? 1 : 0;
-    return ((ui32_idc << 8) >= ((ui32_max + 1U) * (uint32_t) (ui16_duty >> 8))) ? 1 : 0;
-}
 
 // 1 while a soft current protection limits the duty (shown to the display with the overcurrent flag, see ebike_app.c)
 uint8_t systick_current_limit_active(void) {
@@ -1110,8 +1079,8 @@ uint8_t systick_current_limit_active(void) {
 extern volatile int32_t debug_iq;       // motor.c (signed, > 0 = motor torque: to be checked)
 extern volatile uint8_t ui8_motor_enabled;       // ebike_app.c
 volatile uint8_t ui8_brake_long = 0;
-// phase current regulation: square of the peak amplitude (same units as ui32_Imag2_filt); can be lowered
-volatile uint32_t ui32_imag2_regul_max = CURRENT_RMS_WARN2;
+// phase current regulation: square of the peak amplitude (ADC counts², as ui32_Imag2_reg); can be lowered
+volatile uint32_t ui32_imag2_regul_max = CURRENT_REG2;
 
 // return 1 when the duty cycle is managed here
 static uint8_t shift_brake_control(void) {
@@ -1151,7 +1120,8 @@ static uint8_t shift_brake_control(void) {
     return 0;
 }
 
-void update_duty_cycle(void){
+#define PHASE_OVER_RAMP_DOWN_STEP   256    // Q8.8 per ms (1 duty unit per ms): minimum ramp down when the phase current is too high
+void update_duty_cycle(void){   // called by systick at 1 kHz
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
         if (ui8_controller_duty_cycle_ramp_up_inverse_step == 0) ui8_controller_duty_cycle_ramp_up_inverse_step = 10;  // éviter division par zéro
@@ -1175,8 +1145,8 @@ void update_duty_cycle(void){
     uint8_t ui8_shift_active = shift_brake_control();
 
     if(duty_limit_active) {
-        // reduce duty_cycle by about 1/8, and at least by 1: when duty < 8, (duty >> 3) is 0 and the duty would never reach 0
-        if (ui16_g_duty_cycle > 0) ui16_g_duty_cycle -= (ui16_g_duty_cycle >> 3) + 1;
+        // reduce duty_cycle by about 1/64, and at least by 1: when duty < 64, (duty >> 6) is 0 and the duty would never reach 0
+        if (ui16_g_duty_cycle > 0) ui16_g_duty_cycle -= (ui16_g_duty_cycle >> 6) + 1;
         debug_duty_limit_active_cnt++;
         return;
     } 
@@ -1184,18 +1154,20 @@ void update_duty_cycle(void){
     if (ui8_shift_active) return; // short brake (gear shift): the duty cycle is already managed
 
     // normal duty_cycle regulation
+    uint8_t ui8_phase_over = (ui32_Imag2_reg > ui32_imag2_regul_max);
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
             || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))  // target 0: go down to exactly 0
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
-            || motor_phase_current_too_high()                                                  // motor phase is to high
-            || (ui32_Imag2_filt > ui32_imag2_regul_max)   // motor phase is to high                                    
+            || ui8_phase_over                                        // motor phase current is too high
             //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
-            || (ui8_brake_state)
-            ) {                                                           // brake is ON
+            || (ui8_brake_state)                                                              // brake is ON
+            ) {                                                           
         // ramp down the duty cycle (the field weakening is handled in update_lead_angle())
-        if (ui16_g_duty_cycle > ui16_controller_duty_cycle_ramp_down_step) {
-            ui16_g_duty_cycle  -= ui16_controller_duty_cycle_ramp_down_step;
+        uint16_t ui16_step = ui16_controller_duty_cycle_ramp_down_step;
+        if (ui8_phase_over && (ui16_step < PHASE_OVER_RAMP_DOWN_STEP)) ui16_step = PHASE_OVER_RAMP_DOWN_STEP;
+        if (ui16_g_duty_cycle > ui16_step) {
+            ui16_g_duty_cycle -= ui16_step;    
         } else {
             ui16_g_duty_cycle = 0;
         }

@@ -89,7 +89,6 @@ static uint16_t ui16_adc_battery_voltage_filtered = 0;
 uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
 uint8_t ui8_adc_battery_current_target = 0;
 uint8_t ui8_duty_cycle_target = 0;
-volatile uint16_t ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
 
 // ---------------------------------------------------
 // Current protections reported to the display (see current_protection.h)
@@ -105,15 +104,27 @@ volatile uint8_t ui8_current_protection_code = CPROT_NONE;
 //  - the protections (soft threshold in systick.c, fatal threshold here) are derived from the battery limit of the display, whatever the mode
 static void update_current_limits(void)
 {
+	// recalculate only when an input changes (voltage: by 1 V or more)
+	static uint8_t ui8_prev_cfg = 0;
+	static uint8_t ui8_prev_power = 0;
+	static uint16_t ui16_prev_voltage = 0;
+	uint16_t ui16_voltage = ui16_battery_voltage_filtered_x1000;
+	uint16_t ui16_delta = (ui16_voltage > ui16_prev_voltage) ? (ui16_voltage - ui16_prev_voltage) : (ui16_prev_voltage - ui16_voltage);
+	if ((ui8_battery_current_max == ui8_prev_cfg) && (ui8_target_battery_max_power_div25 == ui8_prev_power) && (ui16_delta < 1000U)) {
+		 return;
+	}
+	// save new values.
+	ui8_prev_cfg = ui8_battery_current_max;
+	ui8_prev_power = ui8_target_battery_max_power_div25;
+	ui16_prev_voltage = ui16_voltage;
+
 	// battery current limit given by the user (configuration frame), in ADC steps of 0.16 A, limited by the hardware
 	uint16_t ui16_cfg = cprot_batt_cfg_steps((uint16_t)(((uint16_t) ui8_battery_current_max * 100U) / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100));
 	ui8_adc_battery_current_max = (uint8_t) cprot_batt_reg_steps(ui16_cfg, ui8_target_battery_max_power_div25, ui16_battery_voltage_filtered_x1000);
-	ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
 	ui8_adc_battery_overcurrent = (uint8_t) cprot_batt_fatal_steps(ui16_cfg);
 	ui16_idc_slow_warn_15b = (uint16_t) (cprot_batt_soft_steps(ui16_cfg) << 5);
 }
 
-extern volatile uint16_t ui16_adc_motor_phase_current;
 
 
 // Motor ERPS
@@ -371,6 +382,24 @@ static void apply_temperature_limiting(void);
 static void apply_speed_limit(void);
 
 
+// integer square root (used every 25 ms only)
+static uint32_t isqrt_u32(uint32_t x)
+{
+    uint32_t res = 0U;
+    uint32_t bit = 1UL << 30;
+    while (bit > x) bit >>= 2;
+    while (bit != 0U) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
 void ebike_app_controller(void) // is called every 25ms by main()
 {
 	// calculate motor ERPS = electrical rotation per sec ; ui16_hall_counter_total is the number of tick (4usec/tick) for a full electric rotation
@@ -402,8 +431,9 @@ void ebike_app_controller(void) // is called every 25ms by main()
     ui8_battery_current_filtered_x5 = (uint8_t)(((uint16_t) ui8_adc_battery_current_filtered * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
 	
 	// Calculate filtered Motor Current (Ampx5)
-    {   // saturate at 255 (the phase current estimate can be large at very low duty cycle; a cast to 8 bits would wrap around)
-        uint32_t ui32_motor_current_x5 = ((uint32_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20U;
+    {   // peak phase current: 0.040 A per count, so A x 5 = counts / 5; saturated at 255
+        uint32_t ui32_counts = ui8_motor_enabled ? isqrt_u32(ui32_Imag2_filt) : 0U;
+        uint32_t ui32_motor_current_x5 = ui32_counts / 5U;
         ui8_motor_current_filtered_x5 = (ui32_motor_current_x5 > 255U) ? 255U : (uint8_t) ui32_motor_current_x5;
     }
 	

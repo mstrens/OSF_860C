@@ -289,7 +289,7 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // adc current (38 = 6A, 50 = 8A, 112 = 18A, 124 = 20A , 136 = 22A, 143 = 23A, 187 = 30A)
 // The current limits (battery, phase, protections) are all in current_protection.h:
-// ADC_10_BIT_BATTERY_CURRENT_MAX and ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX are defined there (hardware limits).
+// ADC_10_BIT_BATTERY_CURRENT_MAX is defined there (hardware limit).
 #include "current_protection.h"
 /*---------------------------------------------------------
  NOTE: regarding ADC battery current max

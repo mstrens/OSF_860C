@@ -42,8 +42,6 @@ extern uint16_t ui16_cadence_ticks_count_min_speed_adj;
 // Torque sensor coaster brake engaged threshold value
 extern uint16_t ui16_adc_coaster_brake_threshold;
 
-// ADC motor phase current max
-extern volatile uint16_t ui16_adc_motor_phase_current_max;
 
 // Motor enabled
 extern volatile uint8_t ui8_motor_enabled;

@@ -95,8 +95,6 @@ extern uint8_t ui8_throttle_adc_in;
 
 extern uint32_t best_ref_angles_X16bits[8] ;
 
-extern volatile uint16_t ui16_adc_motor_phase_current;
-extern volatile uint16_t ui16_adc_motor_phase_current_max;
 extern volatile uint16_t ui16_hall_counter_total;
 extern volatile uint16_t ui16_adc_voltage;
 extern volatile uint16_t ui16_adc_voltage_cut_off;

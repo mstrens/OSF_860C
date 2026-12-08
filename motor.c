@@ -313,6 +313,7 @@ static int32_t i32_adc_battery_current_iir_q5 = 0;
 // for security checks ; shared with systick.c
 // IIR of |I|² = alpha² + beta² (Clarke), in ADC 12 bits counts²; |I| = peak amplitude of the phase currents
 volatile uint32_t ui32_Imag2_filt = 0;
+volatile uint32_t ui32_Imag2_reg = 0; // shorter filter, for the duty regulation
 
 // For security checks : Flags fault shared with ebike.c
 volatile bool fault_phase_current_peak = false;
@@ -1156,18 +1157,29 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         }
 
         if (ui8_phase_peak_persist >= CURRENT_PEAK_PERSIST_CYCLES) {
-            if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK; // code for the display, only the first time
+            if (!fault_phase_current_peak) { // code for the display, only the first time
+                ui8_current_protection_code = (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) ? CPROT_FATAL_PHASE_CRITICAL : CPROT_FATAL_PHASE_PEAK;
+            }
             fault_phase_current_peak = true;
             motor_disable_pwm();
             ui8_motor_enabled = 0;
         }
      }
      #endif
-
-
+   
+    #ifndef DISABLE_IDC_FAST_PROTECTION
+    // Idc fast protection: one sample of the battery current above the limit
+    if ((ui32_ms_counter > PROTECTION_START_DELAY_MS) && (ui32_adc_battery_current_15b > IDC_FAST_TRIP)) {
+        if (!fault_idc_fast) ui8_current_protection_code = CPROT_FATAL_IDC_FAST; // code for the display, only the first time
+        fault_idc_fast = true;
+        motor_disable_pwm();
+        ui8_motor_enabled = 0;
+    }
+    #endif
 
     // IIR on |I|² for the slow protection done in systick (alpha = 1/2^PHASE_RMS_ALPHA)
     ui32_Imag2_filt += ((int32_t) ui32_Imag2 - (int32_t) ui32_Imag2_filt) >> PHASE_RMS_ALPHA;
+    ui32_Imag2_reg += ((int32_t) ui32_Imag2 - (int32_t) ui32_Imag2_reg) >> PHASE_REG_ALPHA;
 
     // ---- 5) Park transform (Id, Iq) ----
     // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8)
