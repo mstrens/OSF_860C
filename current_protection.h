@@ -21,7 +21,8 @@
  * The sustained current (heating of the motor) is limited by the regulation level, which must be a level that the motor can stand.
  *
  * Summary of the delays (PWM period = about 53 us at 19 kHz; systick = 1 ms; ebike_app control = 25 ms):
- *   fatal, instantaneous phase |I|      : first sample above CURRENT_PEAK_TRIP2 (ISR1, every PWM period)            -> PWM stopped at once (no peak protection during the first 200 ms after reset)
+ *   fatal, critical phase |I|           : first sample above CURRENT_PEAK_CRITICAL2 (ISR1, every PWM period)        -> PWM stopped at once (no peak protection during the first 200 ms after reset)
+ *   fatal, persistent phase |I|         : counter (+1 above CURRENT_PEAK_TRIP2, -1 below) reaches CURRENT_PEAK_PERSIST_CYCLES (ISR1) -> PWM stopped
  *   fatal, instantaneous battery current: first sample above IDC_FAST_TRIP (ISR1, every PWM period)                  -> PWM stopped at once
  *   fatal, hardware comparator          : battery current conversion above CPROT_COMPARATOR_COUNTS (VADC interrupt)  -> PWM stopped at once
  *   soft, phase |I|                     : |I|^2 filtered by an IIR of 256 PWM periods (about 13 ms), then above CURRENT_RMS_WARN2 during 100 ms (systick)
@@ -67,7 +68,10 @@
 #define CPROT_HW_POWER_MAX_DIV25          48       // 1200 W : max power that the display can ask (was MAX_SAFE_POWER_DIV25 in ebike_app.c)
 
 #define CPROT_PHASE_SOFT_PERCENT          130      // soft : filtered |I| above 130 % of the nominal during CPROT_SOFT_PERSIST_MS (100 ms)
-#define CPROT_PHASE_PEAK_PERCENT          160      // fatal : instantaneous |I| (first sample, about 53 us) above 160 % of the nominal (must stay well below the ADC full scale, checked below)
+#define CPROT_PHASE_PEAK_PERCENT          160      // fatal : |I| above 160 % of the nominal, confirmed by the persistence counter
+#define CPROT_PHASE_CRITICAL_PERCENT      185      // fatal : first sample above 185 % of the nominal
+#define CURRENT_PEAK_PERSIST_CYCLES       3U       // PWM periods
+
 #define CPROT_HW_BATT_FAST_PERCENT_OF_PHASE 130    // fatal : instantaneous battery current (first sample, about 53 us) above 130 % of the phase nominal (the sample can be close to the phase current at low duty)
 #define CPROT_COMPARATOR_PERCENT          125      // hardware comparator (VADC) at 125 % of the instantaneous trip: last resort, independent of the firmware flow
 
@@ -78,12 +82,14 @@
 #define CPROT_PHASE_NOMINAL_COUNTS        ((CPROT_HW_PHASE_NOMINAL_X10 * 100UL) / CPROT_PHASE_A_PER_COUNT_X1000)   // 40 A -> 1000
 #define CPROT_PHASE_SOFT_COUNTS           (CPROT_PHASE_NOMINAL_COUNTS * CPROT_PHASE_SOFT_PERCENT / 100UL)          // -> 1300
 #define CPROT_PHASE_PEAK_COUNTS           (CPROT_PHASE_NOMINAL_COUNTS * CPROT_PHASE_PEAK_PERCENT / 100UL)          // -> 1600
-#if (CPROT_PHASE_PEAK_COUNTS >= 1900)
-#error "the phase peak trip is too close to (or above) the ADC full scale (+/-2047): the protection could never fire (reduce CPROT_PHASE_PEAK_PERCENT)"
+#define CPROT_PHASE_CRITICAL_COUNTS       (CPROT_PHASE_NOMINAL_COUNTS * CPROT_PHASE_CRITICAL_PERCENT / 100UL)      // -> 1850
+#if (CPROT_PHASE_CRITICAL_COUNTS >= 1900) || (CPROT_PHASE_PEAK_COUNTS >= CPROT_PHASE_CRITICAL_COUNTS)
+#error "phase trips: peak must be below critical, and critical must stay below the ADC full scale (+/-2047)"
 #endif
 // names already used by the code (current_protection.h replaces the definitions of main.h and systick.h)
 #define CURRENT_PEAK_TRIP_COUNTS          (CPROT_PHASE_PEAK_COUNTS)
 #define CURRENT_PEAK_TRIP2                ((uint32_t)CPROT_PHASE_PEAK_COUNTS * (uint32_t)CPROT_PHASE_PEAK_COUNTS)    // |I|^2 compared in the ISR
+#define CURRENT_PEAK_CRITICAL2            ((uint32_t)CPROT_PHASE_CRITICAL_COUNTS * (uint32_t)CPROT_PHASE_CRITICAL_COUNTS) 
 #define CURRENT_RMS_WARN2                 ((uint32_t)CPROT_PHASE_SOFT_COUNTS * (uint32_t)CPROT_PHASE_SOFT_COUNTS)    // filtered |I|^2 compared in systick
 // regulation of the phase current: today estimated with Idc / duty = 0.75 x m x I = 0.825 x duty x I (in 10 bits steps of 0.16 A), the hardware nominal whatever the mode
 #define ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX   ((uint16_t)((CPROT_HW_PHASE_NOMINAL_X10 * 10UL * 825UL / 1000UL) / CPROT_BATT_A_PER_STEP10_X100))   // 40 A -> 206

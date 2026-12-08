@@ -1144,24 +1144,27 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     #endif
 
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
-    // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)
-    if ((ui32_ms_counter > PROTECTION_START_DELAY_MS) && (ui32_Imag2 > CURRENT_PEAK_TRIP2)) {
-        if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK; // code for the display, only the first time
-        fault_phase_current_peak = true;
-        motor_disable_pwm();
-        ui8_motor_enabled = 0;
-    }
-    #endif
+     // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)
+    static uint8_t ui8_phase_peak_persist = 0;
+    if (ui32_ms_counter > PROTECTION_START_DELAY_MS) {
+        if (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) {
+            ui8_phase_peak_persist = CURRENT_PEAK_PERSIST_CYCLES; // // immediate trip above the critical level
+        } else if (ui32_Imag2 > CURRENT_PEAK_TRIP2) {
+            if (ui8_phase_peak_persist < CURRENT_PEAK_PERSIST_CYCLES) ui8_phase_peak_persist++;
+        } else if (ui8_phase_peak_persist > 0) {
+            ui8_phase_peak_persist--;
+        }
 
-    #ifndef DISABLE_IDC_FAST_PROTECTION
-    // Idc fast protection
-    if (ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
-        if (!fault_idc_fast) ui8_current_protection_code = CPROT_FATAL_IDC_FAST; // code for the display, only the first time
-        fault_idc_fast = true;
-        motor_disable_pwm();
-        ui8_motor_enabled = 0;
-    }
-    #endif
+        if (ui8_phase_peak_persist >= CURRENT_PEAK_PERSIST_CYCLES) {
+            if (!fault_phase_current_peak) ui8_current_protection_code = CPROT_FATAL_PHASE_PEAK; // code for the display, only the first time
+            fault_phase_current_peak = true;
+            motor_disable_pwm();
+            ui8_motor_enabled = 0;
+        }
+     }
+     #endif
+
+
 
     // IIR on |I|² for the slow protection done in systick (alpha = 1/2^PHASE_RMS_ALPHA)
     ui32_Imag2_filt += ((int32_t) ui32_Imag2 - (int32_t) ui32_Imag2_filt) >> PHASE_RMS_ALPHA;
@@ -1237,21 +1240,61 @@ uint16_t torque_sync_max_ticks = TORQUE_SYNC_MAX_TICKS ;
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
     motor_just_starting = true;
     // for debugging count the number of restart
-    static uint8_t debug_motor_enable_cnt = 0;
-    debug_motor_enable_cnt++;
+    static volatile uint8_t debug_motor_enable_cnt = 0;
+    static volatile uint8_t debug_motor_sync_fail_cnt = 0;
     
+    debug_motor_enable_cnt++;
+    vadc_flush_and_reload_queues();       // IRQ actives : sa durée n'a pas d'importance
+    
+    // wait during count down, in a window not too far from 0 (short masked time) but with margin
+    uint32_t ui32_pre_timeout = 2000U;
+    uint16_t ui16_p1 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    uint16_t ui16_p2;
+    do {
+        ui16_p2 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+        if ((ui16_p2 < ui16_p1) && (ui16_p2 >= 150U) && (ui16_p2 <= 400U)) {
+            break;
+        }
+        ui16_p1 = ui16_p2;
+    } while (--ui32_pre_timeout > 0U);
+
     uint32_t primask = __get_PRIMASK();
-    __disable_irq();                      // flush + GSC80 sans interruption
-    vadc_flush_and_reload_queues();
+    __disable_irq();                      // synchro + GSC80 sans interruption
+    uint32_t ui32_sync_timeout = 150U;    // about 1.5 PWM period (~100 iterations per period)
+    uint16_t ui16_t1 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    uint16_t ui16_t2;
+    do {
+        ui16_t2 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+        if ((ui16_t2 >= 40U) && (ui16_t2 <= 120U) && (ui16_t2 < ui16_t1)) {
+                break;
+        }
+        ui16_t1 = ui16_t2;
+    } while (--ui32_sync_timeout > 0U);
+    
+    if (ui32_sync_timeout == 0U) {        // démarrage non synchronisé
+        debug_motor_sync_fail_cnt++;
+    }
+       // a protection interrupt may have occurred since the check done in ebike_app.c
+    if (fault_phase_current_peak || fault_idc_fast || fault_comparator) {
+        ui8_motor_enabled = 0;
+        __set_PRIMASK(primask);
+        return;
+    }
+       
     XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
     XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
     __set_PRIMASK(primask);
-    
 
     uint32_t retry_start_counter = 10;
     while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0)){ // to be sure it is running
-        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+              // never restart timers that a protection interrupt has just stopped
+        primask = __get_PRIMASK();
+        __disable_irq();
+        if (!(fault_phase_current_peak || fault_idc_fast || fault_comparator)) {
+            XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+            XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        }
+        __set_PRIMASK(primask);
         retry_start_counter--;
     }
 }

@@ -46,7 +46,7 @@ extern uint16_t ui16_adc_coaster_brake_threshold;
 extern volatile uint16_t ui16_adc_motor_phase_current_max;
 
 // Motor enabled
-extern uint8_t ui8_motor_enabled;
+extern volatile uint8_t ui8_motor_enabled;
 
 // only for 860C version
 extern uint8_t ui8_m_system_state;

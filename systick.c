@@ -1074,7 +1074,7 @@ void systick_security_checks(void){
 //  - ui8_controller_duty_cycle_target // is usually filled with 255 (= 100%)
 //  - ui8_controller_duty_cycle_ramp_up_inverse_step
 //  - ui8_controller_duty_cycle_ramp_down_inverse_step
-// Furthermore,  when ebyke_app_controller start pwm, g_duty_cycle is first set on 30 *256 (= 12%)
+// Furthermore,  when ebyke_app_controller start pwm, g_duty_cycle is set to PWM_DUTY_CYCLE_STARTUP (after that ISR0 put it to 0)
 
 uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step_prev= 0;
 uint8_t ui8_controller_duty_cycle_ramp_up_inverse_step_prev= 0;
@@ -1099,6 +1099,58 @@ uint8_t systick_current_limit_active(void) {
     return (fault_current_rms || fault_Idc_slow) ? 1 : 0;
 }
 
+// Short brake (gear shift sensor): the PWM stays active and the torque is removed by regulating Iq close to 0
+#define SHIFT_BRAKE_MAX_MS       1000   // longer brake: ebike_app.c disables the PWM
+#define SHIFT_HOLD_MS            50     // after release, wait until ebike_app.c (25 ms) restores the targets
+#define SHIFT_RECOVERY_MS        600    // duration of the soft ramp up after release
+#define SHIFT_RAMP_UP_STEP       25     // Q8.8 per ms (about 0.1 duty unit per ms)
+#define SHIFT_RAMP_DOWN_STEP     128    // Q8.8 per ms (0.5 duty unit per ms)
+#define SHIFT_IQ_DEADBAND        200    // units of debug_iq (to calibrate)
+
+extern volatile int32_t debug_iq;       // motor.c (signed, > 0 = motor torque: to be checked)
+extern volatile uint8_t ui8_motor_enabled;       // ebike_app.c
+volatile uint8_t ui8_brake_long = 0;
+// phase current regulation: square of the peak amplitude (same units as ui32_Imag2_filt); can be lowered
+volatile uint32_t ui32_imag2_regul_max = CURRENT_RMS_WARN2;
+
+// return 1 when the duty cycle is managed here
+static uint8_t shift_brake_control(void) {
+    static uint16_t ui16_brake_ms = 0;
+    static uint16_t ui16_release_ms = SHIFT_RECOVERY_MS;
+    static uint16_t ui16_duty_start = 0;
+
+    if (ui8_brake_state) {
+        if (ui16_brake_ms == 0) ui16_duty_start = ui16_g_duty_cycle;
+        if (ui16_brake_ms < SHIFT_BRAKE_MAX_MS) ui16_brake_ms++;
+        else ui8_brake_long = 1;
+        ui16_release_ms = SHIFT_RECOVERY_MS;
+        if (!ui8_motor_enabled) return 0;
+        // the duty stays between 50% and 100% of its value when the brake started
+        int32_t i32_iq = debug_iq;
+        if ((i32_iq > SHIFT_IQ_DEADBAND) && (ui16_g_duty_cycle >= (ui16_duty_start >> 1) + SHIFT_RAMP_DOWN_STEP)) {
+            ui16_g_duty_cycle -= SHIFT_RAMP_DOWN_STEP;
+        } else if ((i32_iq < -SHIFT_IQ_DEADBAND) && ((uint32_t) ui16_g_duty_cycle + SHIFT_RAMP_DOWN_STEP <= ui16_duty_start)) {
+            ui16_g_duty_cycle += SHIFT_RAMP_DOWN_STEP;
+        }
+        return 1;
+    }
+    if (ui16_brake_ms) { // brake just released
+        if (ui8_motor_enabled) ui16_release_ms = 0;
+        ui16_brake_ms = 0;
+        ui8_brake_long = 0;
+    }
+    if (ui16_release_ms < SHIFT_RECOVERY_MS) {
+        ui16_release_ms++;
+        if (ui16_release_ms <= SHIFT_HOLD_MS) return 1;
+        // slow ramp up; ramp down and protections remain the normal ones
+        if (ui16_controller_duty_cycle_ramp_up_step > SHIFT_RAMP_UP_STEP) {
+            ui16_controller_duty_cycle_ramp_up_step = SHIFT_RAMP_UP_STEP;
+            ui8_controller_duty_cycle_ramp_up_inverse_step_prev = 0; // recompute at the next tick
+        }
+    }
+    return 0;
+}
+
 void update_duty_cycle(void){
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
@@ -1119,6 +1171,9 @@ void update_duty_cycle(void){
         return;
     }
     
+    // always called: it counts the brake duration, even during a soft protection
+    uint8_t ui8_shift_active = shift_brake_control();
+
     if(duty_limit_active) {
         // reduce duty_cycle by about 1/8, and at least by 1: when duty < 8, (duty >> 3) is 0 and the duty would never reach 0
         if (ui16_g_duty_cycle > 0) ui16_g_duty_cycle -= (ui16_g_duty_cycle >> 3) + 1;
@@ -1126,11 +1181,15 @@ void update_duty_cycle(void){
         return;
     } 
 
+    if (ui8_shift_active) return; // short brake (gear shift): the duty cycle is already managed
+
+    // normal duty_cycle regulation
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
             || ((ui8_controller_duty_cycle_target == 0) && (ui16_g_duty_cycle > 0))  // target 0: go down to exactly 0
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
             || motor_phase_current_too_high()                                                  // motor phase is to high
-    //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
+            || (ui32_Imag2_filt > ui32_imag2_regul_max)   // motor phase is to high                                    
+            //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)
             ) {                                                           // brake is ON

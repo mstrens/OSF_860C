@@ -62,7 +62,7 @@ static uint8_t ui8_riding_mode = OFF_MODE;
 uint8_t ui8_riding_mode_parameter = 0;
 static uint8_t ui8_walk_assist_parameter = 0;
 //static uint8_t ui8_cruise_parameter = 0;
-uint8_t ui8_motor_enabled = 1;
+volatile uint8_t ui8_motor_enabled = 1;
 uint8_t ui8_assist_without_pedal_rotation_threshold = 0;
 static uint8_t ui8_assist_without_pedal_rotation_enabled = 0;
 static uint8_t ui8_lights_configuration = 0;
@@ -736,9 +736,10 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	}
 	
     // check if the motor should be enabled or disabled
+	extern volatile uint8_t ui8_brake_long; // systick.c
 	// stop the motor e.g. if erps = 0 (or at once in TESTING_MODE) and current target and duty cycle are both 0
     if (ui8_motor_enabled
-		&& ((ui8_brake_state)
+		&& ((ui8_brake_long)	// a short brake (gear shift) does not disable the PWM
 			|| (ui8_m_system_state & ERROR_MOTOR_BLOCKED)
 			|| (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
 			|| (ui8_m_system_state & ERROR_THROTTLE)
@@ -756,7 +757,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (!fault_phase_current_peak) && (!fault_idc_fast) && (!fault_comparator)   // a protection interrupt may have stopped the motor just before the error bit is set above
 			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))) { // same errors as the ones that stop the motor
 		ui8_motor_enabled = 1;
-		motor_enable_pwm(); // other actions are done here like reset pll timeout, reset fw, reset duty cycle 
+		motor_enable_pwm(); // sets motor_just_starting: ISR0 (motor.c) then resets duty cycle, Hall angle and PLL, and requests the FW reset
+		// note: motor_enable_pwm() can force ui8_motor_enabled to 0 again because it checks that an error managed in an ISR did not occured (race control) 
 	}
 
 	// the current limits depend on the battery voltage: recalculate them (before, they were only calculated when the power of the display changed)
