@@ -59,6 +59,9 @@ void SysTick_Handler(void) ;
 void update_lead_angle(void);
 void update_duty_cycle(void);
 void systick_security_checks(void);
+// road monitor (min/max sent to the display)
+extern volatile uint8_t ui8_mon_reset_request;
+uint8_t monitor_get(uint8_t ui8_page);
 
 
 

@@ -318,6 +318,7 @@ volatile uint32_t ui32_Imag2_reg = 0; // shorter filter, for the duty regulation
 // For security checks : Flags fault shared with ebike.c
 volatile bool fault_phase_current_peak = false;
 volatile bool fault_idc_fast = false;
+volatile uint32_t ui32_mon_idc_max_15b = 0; // road monitor: peak of Idc, reset in systick.c
 volatile bool fault_comparator = false; // set by the VADC comparator interrupt (battery current above the hardware limit); never cleared
 
 // check which permutation are valid
@@ -1109,6 +1110,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // TSDZ8: 1 ADC step (12 bits) = 0.04 A; TSDZ2 units (0.16 A per step) = ADC 12 bits >> 2 = 15 bits >> 5
     uint32_t ui32_temp_adc_battery_current_15b = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_I4_RESULT_REG ) & 0xFFFF) << 3; // 12 -> 15 bits
     ui32_adc_battery_current_15b = ui32_temp_adc_battery_current_15b;
+    if (ui32_adc_battery_current_15b > ui32_mon_idc_max_15b) ui32_mon_idc_max_15b = ui32_adc_battery_current_15b; // road monitor
     i32_adc_battery_current_iir_q5 += (((int32_t) ui32_temp_adc_battery_current_15b << 5) - i32_adc_battery_current_iir_q5) >> 5; // IIR, alpha = 1/32
     uint32_t ui32_adc_battery_current_15b_filtered = (uint32_t) i32_adc_battery_current_iir_q5 >> 5;
     if (ui32_adc_battery_current_15b_filtered > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
@@ -1140,10 +1142,8 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t i32_alpha_12b = i32_alpha >> 3;
     int32_t i32_beta_12b  = i32_beta >> 3;
     uint32_t ui32_Imag2 = (uint32_t) (i32_alpha_12b * i32_alpha_12b + i32_beta_12b * i32_beta_12b);
-    #if (DEBUG_PHASE_CURRENTS == (1))
     if (ui32_Imag2 > debug_Imag2_max) debug_Imag2_max = ui32_Imag2; // peak hold for ucProbe (to measure e.g. the braking current when the PWM is active at duty 0)
-    #endif
-
+    
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
      // Peak protection (the delay avoids a false trip before the first ADC conversions / bias are available)
     static uint8_t ui8_phase_peak_persist = 0;

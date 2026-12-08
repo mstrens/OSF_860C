@@ -62,47 +62,39 @@
  *
  */
 
+ /*
+ * for monitoring/debuging, it is possible to select on the display one field to monitor.
+ * It has to be specified in field named adc_pedal_torque_angle_adj.
+ * This field accept in the display a value in range 0 up to 40.
+ * Take care that this value is not transmitted to the controller.
+ * It is used as index to get another value from this array:
+ *  ui8_adc_pedal_torque_angle_adj_array[41] =
+ *  {160, 138, 120, 107, 96, 88, 80, 74, 70, 66, 63, 59, 56, 52, 50, 47, 44, 42, 39, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16 };
+ *     0,   1    2    3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  28  29  30  31  32  33  34  35  36  37  38  39  40
+ * The controller does not try to retrieve the original index and so, commparison are done on the value in this array
+ * | on | In | field                                         |  Meaning          
+ * |disp|fram|                                               |           
+ * | 36 | 20 |  100                                          |  Fixed value just for testing 
+ * | 35 | 21 | mon_phase_pct(debug_Imag2_max);               |  max Phase current^2 used for fatal check % compare to nominal phase current^2
+ * | 34 | 22 | mon_phase_pct(mon_imag2_reg_max);             |  max Phase current^2 used for regulation % compare to nominal phase current^2
+ * | 33 | 23 | mon_phase_pct(mon_imag2_filt_max);            |  max Phase current^2 used for soft check % compare to nominal phase current^2
+ * | 32 | 24 | mon_idc_pct(ui32_mon_idc_max_15b);            |  max Battery current used for fatal check % compared to nominal battery current
+ * | 31 | 25 | mon_idc_pct((uint32_t) mon_idc_filt_max << 5);|  max Battery current used for ?????
+ * | 30 | 26 | mon_duty_max;                                 |  max of duty cycle         // 255 = 100%
+ * | 29 | 27 | mon_sat((mon_lead_base_max * 225) >> 13);     |  max of lead base angle         // degree x5
+ * | 28 | 28 | no_corr ? 255 : mon_sat(100 + mon_corr_min);  |  min of lead angle corr          // 100 + degree x10 so 100= 0°
+ * | 27 | 29 | no_corr ? 255 : mon_sat(100 + mon_corr_max);  |  max of lead angle corr          // 100 + degree x10 so 100 = 0°
+ * | 26 | 30 | no_corr ? 255 : mon_sat(mon_abs_max(mon_corr_min, mon_corr_max))| max of absolute of lead angle corr // degree x10
+ * | 25 | 31 | no_psi ? 255 : mon_sat(100 + mon_psi_min / 10)|  min of psi       // 100 + degree so 100 =0°
+ * | 24 | 32 | no_psi ? 255 : mon_sat(100 + mon_psi_max / 10)|  max of psi       // 100 + degree so 100 =0°
+ * | 23 | 33 | no_psi ? 255 : mon_sat(mon_abs_max(mon_psi_min, mon_psi_max) / 10)| max of absolute of psi // degree
+ * | 22 | 34 | mon_sat((mon_lead_total_max * 225) >> 13)     |  max of lead angle total // degree x5
+ * | 21 | 35 | mon_sat((mon_fw_max * 225) >> 12);            |  max of field weakening angle         // degree x10
+ * | 20 | 36 | mon_flags;                                    | Flags abot checks on current. Each bit identify a reason. (!! no reset with M key on display)  
+*/
 
 
-/*
- * current_protection.h
- *
- * All the limits and settings that concern the currents are grouped here.
- *
- * Three families (this is the whole logic):
- *   1. HARDWARE limits of the controller / motor : fixed by #define, never depend on what the display sends.
- *   2. LIMIT OF THE BATTERY given by the user (ui8_battery_current_max, configuration frame byte 7, already limited by the hardware):
- *      used to derive the battery protections, whatever the mode (street / off-road).
- *   3. REGULATION : min(battery current max, power of the selected mode / Vbat) (power sent every 100 ms, ui8_target_battery_max_power_div25).
- *      Only this one depends on the mode. It never feeds a protection.
- *
- * Levels (each one is above the previous one):
- *   regulation (duty control)  <  soft protection (duty reduced, recovers by itself)  <  fatal protection (PWM stopped, power off needed)
- *
- *   battery :  regulation I_reg  <  soft = 115 % of the battery max during 100 ms  <  fatal filtered = 140 % during >= 200 ms
- *              <  fatal instantaneous (ISR)  <  hardware comparator
- *   phase   :  regulation = hardware nominal (measured with Iu, Iv, Iw)  <  soft = nominal x 1.3 during 100 ms
- *              <  fatal persistent = nominal x 1.6  <  fatal critical = nominal x 1.85 (below the ADC full scale)
- *
- * Time: the soft and fatal protections only protect against failures and the electronics (100 ms .. 0.5 s).
- * The sustained current (heating of the motor) is limited by the regulation level, which must be a level that the motor can stand.
- *
- * Summary of the delays (PWM period = about 53 us at 19 kHz; systick = 1 ms; ebike_app control = 25 ms):
- *   regulation, phase |I|               : |I|^2 filtered over 32 PWM periods (about 1.7 ms) above CURRENT_REG2 (systick) -> ramp down, at least 1 duty unit per ms
- *   fatal, critical phase |I|           : first sample above CURRENT_PEAK_CRITICAL2 (ISR1, every PWM period) -> PWM stopped at once, code 133 (no peak protection during the first 200 ms after reset)
- *   fatal, persistent phase |I|         : counter (+1 above CURRENT_PEAK_TRIP2, -1 below) reaches CURRENT_PEAK_PERSIST_CYCLES (ISR1) -> PWM stopped, code 130
- *   fatal, instantaneous battery current: first sample above IDC_FAST_TRIP (ISR1, every PWM period) -> PWM stopped at once, code 131 (not during the first 200 ms after reset)
- *   fatal, hardware comparator          : battery current conversion above CPROT_COMPARATOR_COUNTS (VADC interrupt)  -> PWM stopped at once
- *   soft, phase |I|                     : |I|^2 filtered by an IIR of 256 PWM periods (about 13 ms), then above CURRENT_RMS_WARN2 during 100 ms (systick)
- *   soft, battery current               : filtered battery current above the soft threshold during 100 ms (systick)
- *   after a soft detection              : duty reduced by about 1/64 per ms while the cause lasts; no duty ramp up during 2000 ms (RAMP_UP_DELAY_TICKS);
- *                                         the overcurrent flag stays on the display during these 2000 ms
- *   fatal, filtered battery current     : above the fatal threshold during at least 8 x 25 ms = 200 ms (ebike_app)
- *   optional, regulation failure        : NOT IMPLEMENTED (battery current above 150 % of the regulation current during 1000 ms, soft)
- *   display code (byte 18)              : latched until the power is switched off (write 0 with ucProbe to clear it)
- *
- * Display: ERROR_BATTERY_OVERCURRENT (tx byte 19) for all of them + a code in tx byte 18 (see below). E04 motor blocked is not concerned.
- */
+
 #ifndef CURRENT_PROTECTION_H_
 #define CURRENT_PROTECTION_H_
 

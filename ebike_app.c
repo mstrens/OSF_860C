@@ -354,6 +354,8 @@ uint8_t ui8_lead_angle_to_display = 10; // select the lead angle to transmit to 
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
 									   // 14 = correction based on Id 
+// added to select one field that can be monitored on display (when it is the max of a field, it can be reset switching the light on or off - pressing M key )
+uint8_t ui8_select_field_to_monitor = 0;
 
 // system functions
 static void get_battery_voltage(void);
@@ -2743,6 +2745,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		ui8_temp = ui8_rx_buffer[5];
 		// lights state
+		if (ui8_lights_state != (ui8_temp & 1)) ui8_mon_reset_request = 1; // road monitor: long press on M resets min/max
 		ui8_lights_state = ui8_temp & 1;
 		// walk assist
 		uint8_t ui8_walk_assist = (ui8_temp & 2) >> 1;
@@ -2934,7 +2937,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// send motor_current_x5
 		ui8_tx_buffer[20] = ui8_motor_current_filtered_x5;
-		
+		// road monitor: parameter 20..36 replaces the motor current by a monitored value
+		if ((ui8_select_field_to_monitor >= 20) && (ui8_select_field_to_monitor <= 36)) {
+			ui8_tx_buffer[20] = monitor_get(ui8_select_field_to_monitor);
+		} else {
+			ui8_tx_buffer[20] = ui8_motor_current_filtered_x5;
+		}
+	 
 		// wheel_speed_sensor_tick_counter
 		ui8_tx_buffer[21] = (uint8_t) (ui32_wheel_speed_sensor_ticks_total & 0xff);
 		ui8_tx_buffer[22] = (uint8_t) ((ui32_wheel_speed_sensor_ticks_total >> 8) & 0xff);
@@ -3050,15 +3059,17 @@ static void communications_process_packages(uint8_t ui8_frame_type)
                 (uint8_t) PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);    // 9
 		
 		// Torque ADC offset adjustment (0 / 34)
-		ui8_adc_pedal_torque_offset_adj = ui8_rx_buffer[50]; // mstrens : reuse for checks at power on (has for ADC offset max)
+		ui8_adc_pedal_torque_offset_adj = ui8_rx_buffer[50]; // mstrens : reuse for checks at power on and avoid assistance when adc torque is lower than this value
 		
 		// Torque ADC range adjustment (0 / 40)
 		//ui8_adc_pedal_torque_range_adj = ui8_rx_buffer[51]; // original code
 		ui8_pedal_torque_knee_adc_percent = ui8_rx_buffer[51] ; // mstrens reused ui8_adc_pedal_torque_range_adj
 		
 		// Torque ADC angle adjustment (0 / 40)
-		// ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52]; // previous code; not used anymore
-		
+		// ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52]; // previous code; not used anymore, it could be use to select a field to be sent in phase curent 
+		// reuse ui8_rx_buffer[52] to select one field to monitor (usualy the max of a data that is reset with a light change using a long press on M key)
+		ui8_select_field_to_monitor =   ui8_rx_buffer[52];
+
 		// end of mstrens change
 		
 		// Parameters for torque ADC offset adjustment
@@ -3091,7 +3102,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
 		ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ui8_adc_pedal_torque_offset_adj; // mstrens :  in new logic offset_init may not exceed offset_set
 
-		// pedal torque range (Right ADC8 - Right ADC1, weight=max)
+		// pedal torque range (Right ADC8 - Right ADC1, weight=max); it is used to calculate ADC max (adding the offset)
 		ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
 		// a range of 0 (corrupted configuration) is rejected later (range < 50 => ui8_pedal_torque_parameters_error); here we only avoid a division by 0:
 		// in that case the previous value is kept (this variable is not used elsewhere)
