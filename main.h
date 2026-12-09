@@ -23,6 +23,7 @@
 
 //#include "config.h"
 #include "common.h"
+#include "current_protection.h"
                                    
 #define FIRMWARE_VERSION "0.3.5"      // 
 //#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)

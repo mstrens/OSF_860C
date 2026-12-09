@@ -81,7 +81,7 @@ volatile uint8_t ui8_field_weakening_enabled = 0;
 volatile uint32_t debug_rpm = 0;
 volatile uint32_t debug_erps = 0;
 
-static void mon_update();           // road monitor
+static void mon_update_1khz(void);           // road monitor
   
 
 // this function is called in systick ISR (at 1kHz) 
@@ -329,10 +329,15 @@ void SysTick_Handler(void) {
             ui16_g_foc_angle_q8_8 = 0;             
         }
     */
-    update_lead_angle();
+    static uint16_t tick_5ms = 5;
+    tick_5ms--;
+    if (tick_5ms == 0) {
+        update_lead_angle(); // called at 200Hz
+        tick_5ms = 5;
+    }
     systick_security_checks(); // this must be before update_duty_cycle() because it can change the way duty cycle is calculated
     update_duty_cycle();    // apply ramp up/down on duty cycle   
-    mon_update();           // road monitor
+    mon_update_1khz();           // update road monitor data managed at 1kHz
   
     debug_rpm = pll_get_rpm();
     debug_erps = pll_get_erps();
@@ -417,7 +422,7 @@ static uint8_t tables_initialized = 0;
 // ---------------------------------------------------
 // Variables dynamiques
 // ---------------------------------------------------
-static uint16_t tick_5ms = 0;
+
 static int32_t  i32_pll_velocity_filt_q8_8X1024 = 0;
 static int16_t __attribute__((unused)) i16_adc_battery_current_for_lead_base = 0; // only used with LEAD_BASE_NEW = 0
 // Deadband adaptatif
@@ -797,93 +802,182 @@ static void update_slow_filters(void)
 
 static bool fault_current_rms = false;
 static bool fault_Idc_slow = false;
+// phase current regulation: square of the peak amplitude (ADC counts², as ui32_Imag2_reg); can be lowered in uc_probe for testing
 volatile uint32_t ui32_imag2_regul_max = CURRENT_REG2;
 extern volatile int32_t debug_id, debug_iq;
 
-// ---------------- road monitor: min/max sent to the display (reset when the light state changes) ----------------
+// ---------------- road monitor: values sent to the display (see current_protection.h) ----------------
+// min/max are reset when the light state changes (ui8_mon_reset_request set by ebike_app.c) and during the first PROTECTION_START_DELAY_MS.
+// Who updates what (to keep the 1 kHz part as short as possible):
+//  - ISR1 (19 kHz)        : ui32_Imag2_max and ui32_mon_idc_max_15b (motor.c)
+//  - systick 1 kHz        : the values that are updated or compared at 1 kHz (Imag2_reg, Imag2_filt, filtered battery current, duty)
+//  - update_lead_angle 200 Hz : only what is computed at 200 Hz (lead angles, psi)
+//  - systick_security_checks  : the 2 soft flags (only when the protection is active)
+//  - get_monitor_value()  : the other flags are derived from the maxima and from the fatal flags (nothing to do in systick)
+// Angles are kept in the internal units: lead = 360/65536 degree; psi = 0.1 degree.
+ 
 #define MON_PSI_IQ_MIN_15B  400          // psi is recorded only above about 2 A of Iq (50 counts x 8)
-#define MON_NONE            9999
-extern volatile uint32_t ui32_Imag2_filt, ui32_Imag2_reg, debug_Imag2_max, ui32_mon_idc_max_15b; // motor.c
+#define MON_NONE            9999          // "no sample yet" (above any possible min and max)
+#define MON_FLAG_SOFT_PHASE 4            // bit 2 (set in systick_security_checks)
+#define MON_FLAG_SOFT_BATT  8            // bit 3 (set in systick_security_checks)
+// the percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT
+extern volatile uint32_t ui32_Imag2_filt, ui32_Imag2_reg, ui32_Imag2_max, ui32_mon_idc_max_15b; // motor.c
 volatile uint8_t ui8_mon_reset_request = 0;
 static uint32_t mon_imag2_reg_max, mon_imag2_filt_max;
-static uint8_t  mon_idc_filt_max, mon_duty_max, mon_flags;
-static int32_t  mon_lead_base_max, mon_lead_total_max, mon_fw_max;
-static int32_t  mon_corr_min = MON_NONE, mon_corr_max = -MON_NONE; // 0.1 degree
-static int32_t  mon_psi_min = MON_NONE, mon_psi_max = -MON_NONE;   // 0.1 degree
+static uint8_t  mon_idc_filt_max, mon_flags;
+static uint16_t mon_duty_max;
 
-static void mon_psi(int32_t i32_id15, int32_t i32_iq15)
+static int32_t  mon_lead_base_max, mon_lead_total_max, mon_fw_max;                 // lead units (360/65536 degree)
+static int32_t  mon_corr_min = MON_NONE, mon_corr_max = -MON_NONE;                 // lead units
+static int32_t  mon_psi_min_x10 = MON_NONE, mon_psi_max_x10 = -MON_NONE;           // 0.1 degree
+
+static void mon_reset(void)
 {
+    ui8_mon_reset_request = 0;
+    ui32_Imag2_max = 0; ui32_mon_idc_max_15b = 0;         // written by ISR1 too: a single store, the worst case is one old peak kept (harmless)
+    mon_imag2_reg_max = 0; mon_imag2_filt_max = 0;
+    mon_idc_filt_max = 0; mon_duty_max = 0; mon_flags = 0;
+    mon_lead_base_max = 0; mon_lead_total_max = 0; mon_fw_max = 0;
+    mon_corr_min = MON_NONE; mon_corr_max = -MON_NONE;
+    mon_psi_min_x10 = MON_NONE; mon_psi_max_x10 = -MON_NONE;
+}
+
+// called at 200 Hz by update_lead_angle() when a new Id/Iq measurement is available
+static void mon_psi(int32_t i32_id15, int32_t i32_iq15)
+{ 
     if (i32_iq15 < MON_PSI_IQ_MIN_15B) return;
     int32_t psi = sf_atan_deg_x10((uint32_t) abs(i32_id15), (uint32_t) i32_iq15);
     if (i32_id15 > 0) psi = -psi;                      // > 0 when Id < 0
-    if (psi < mon_psi_min) mon_psi_min = psi;
-    if (psi > mon_psi_max) mon_psi_max = psi;
+    if (psi < mon_psi_min_x10) mon_psi_min_x10 = psi;
+    if (psi > mon_psi_max_x10) mon_psi_max_x10 = psi;
 }
 
-static void mon_update(void)   // 1 kHz
+
+// called at 200 Hz by update_lead_angle() (lead angles); ui8_speed_ok = 1 when the lead correction is allowed (speed above the threshold)
+static void mon_update_200hz(uint8_t ui8_speed_ok)
 {
-    if ((ui8_mon_reset_request != 0) || (ui32_ms_counter <= PROTECTION_START_DELAY_MS)) {
-        ui8_mon_reset_request = 0;
-        debug_Imag2_max = 0; ui32_mon_idc_max_15b = 0;
-        mon_imag2_reg_max = 0; mon_imag2_filt_max = 0;
-        mon_idc_filt_max = 0; mon_duty_max = 0; mon_flags = 0;
-        mon_lead_base_max = 0; mon_lead_total_max = 0; mon_fw_max = 0;
-        mon_corr_min = MON_NONE; mon_corr_max = -MON_NONE;
-        mon_psi_min = MON_NONE; mon_psi_max = -MON_NONE;
-        return;
-    }
-    uint8_t ui8_idc = ui8_adc_battery_current_filtered;
-    uint8_t ui8_duty = (uint8_t) (ui16_g_duty_cycle >> 8);
-    if (ui32_Imag2_reg > mon_imag2_reg_max) mon_imag2_reg_max = ui32_Imag2_reg;
-    if (ui32_Imag2_filt > mon_imag2_filt_max) mon_imag2_filt_max = ui32_Imag2_filt;
-    if (ui8_idc > mon_idc_filt_max) mon_idc_filt_max = ui8_idc;
-    if (ui8_duty > mon_duty_max) mon_duty_max = ui8_duty;
     if ((int32_t) ui16_lead_base_total_q8_8 > mon_lead_base_max) mon_lead_base_max = ui16_lead_base_total_q8_8;
     if ((int32_t) ui16_lead_total_q8_8 > mon_lead_total_max) mon_lead_total_max = ui16_lead_total_q8_8;
     if (fw_lead_offset_q8_8 > mon_fw_max) mon_fw_max = fw_lead_offset_q8_8;
-    int32_t corr = (lead_corr_q8_8 * 225) >> 12;
-    if (corr < mon_corr_min) mon_corr_min = corr;
-    if (corr > mon_corr_max) mon_corr_max = corr;
-
-    if (ui32_Imag2_reg > ui32_imag2_regul_max) mon_flags |= 1;                          // regulation phase
-    if ((uint32_t) ui8_idc * 160u > 100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) mon_flags |= 2; // battery above nominal
-    if (fault_current_rms) mon_flags |= 4;                                              // soft phase
-    if (fault_Idc_slow) mon_flags |= 8;                                                 // soft battery
-    if (fault_idc_fast || fault_comparator
-            || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) mon_flags |= 16; // fatal battery
-    if (fault_phase_current_peak) mon_flags |= 32;                                      // fatal phase
-}
-
-static uint8_t mon_sat(int32_t v) { return (v < 0) ? 0 : ((v > 255) ? 255 : (uint8_t) v); }
-static uint8_t mon_phase_pct(uint32_t imag2) { return mon_sat((int32_t) ((sf_isqrt(imag2) * 100u) / sf_isqrt(CURRENT_REG2))); }
-static uint8_t mon_idc_pct(uint32_t idc15) { return mon_sat((int32_t) ((idc15 * 5u) / CPROT_HW_BATT_CURRENT_MAX_FULL_X10)); }
-static int32_t mon_abs_max(int32_t mn, int32_t mx) { return (-mn > mx) ? -mn : mx; }
-
-uint8_t monitor_get(uint8_t ui8_page)
-{
-    uint8_t no_corr = (mon_corr_max == -MON_NONE);
-    uint8_t no_psi = (mon_psi_max == -MON_NONE);       // 255 = no sample yet
-    switch (ui8_page) {
-    case 20: return 100;                                                     // display check
-    case 21: return mon_phase_pct(debug_Imag2_max);
-    case 22: return mon_phase_pct(mon_imag2_reg_max);
-    case 23: return mon_phase_pct(mon_imag2_filt_max);
-    case 24: return mon_idc_pct(ui32_mon_idc_max_15b);
-    case 25: return mon_idc_pct((uint32_t) mon_idc_filt_max << 5);
-    case 26: return mon_duty_max;
-    case 27: return mon_sat((mon_lead_base_max * 225) >> 13);                // degree x5
-    case 28: return no_corr ? 255 : mon_sat(100 + mon_corr_min);             // 100 + degree x10
-    case 29: return no_corr ? 255 : mon_sat(100 + mon_corr_max);
-    case 30: return no_corr ? 255 : mon_sat(mon_abs_max(mon_corr_min, mon_corr_max)); // degree x10
-    case 31: return no_psi ? 255 : mon_sat(100 + mon_psi_min / 10);          // 100 + degree
-    case 32: return no_psi ? 255 : mon_sat(100 + mon_psi_max / 10);
-    case 33: return no_psi ? 255 : mon_sat(mon_abs_max(mon_psi_min, mon_psi_max) / 10); // degree
-    case 34: return mon_sat((mon_lead_total_max * 225) >> 13);               // degree x5
-    case 35: return mon_sat((mon_fw_max * 225) >> 12);                       // degree x10
-    case 36: return mon_flags;
-    default: return 0;
+    if (ui8_speed_ok) {                                     // below the threshold the correction is forced to 0: not a measurement
+        if (lead_corr_q8_8 < mon_corr_min) mon_corr_min = lead_corr_q8_8;
+        if (lead_corr_q8_8 > mon_corr_max) mon_corr_max = lead_corr_q8_8;
     }
 }
+ 
+// +++++++++++  code to provide the fields to monitor  +++++++++++++++++++++
+// Seuil précalculé pour le flag bit 1 (21.0 A / 0.16 A = 131.25 -> 131)
+#define MON_IDC_NOMINAL_STEPS ((100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) / 160u)
+
+// update the min and max data that are managed at 1 kz; others are managed in ISR1 (19kHz) or in update_lead_angle() at 200Hz
+// the reset also clears 2 variables written by ISR1 (single 32-bit stores): the worst case is that one old peak survives the reset (harmless)
+static void mon_update_1khz(void)   // 1 kHz - Optimisé Cortex-M0
+{
+    if ((ui8_mon_reset_request != 0) || (ui32_ms_counter <= PROTECTION_START_DELAY_MS)) {
+        mon_reset();
+        return;
+    }
+
+    uint8_t ui8_idc = ui8_adc_battery_current_filtered;
+    uint32_t u32_reg = ui32_Imag2_reg;
+    uint32_t u32_filt = ui32_Imag2_filt;
+    uint16_t u16_duty = ui16_g_duty_cycle;
+
+    if (u32_reg > mon_imag2_reg_max)   mon_imag2_reg_max = u32_reg;
+    if (u32_filt > mon_imag2_filt_max) mon_imag2_filt_max = u32_filt;
+    if (ui8_idc > mon_idc_filt_max)    mon_idc_filt_max = ui8_idc;
+    if (u16_duty > mon_duty_max)       mon_duty_max = u16_duty;
+}
+
+// ---- conversions (only used when the frame is built, in the main loop) ----
+static uint8_t mon_sat(int32_t v) { 
+    return (v < 0) ? 0 : ((v > 255) ? 255 : (uint8_t)v); 
+}
+
+static int32_t mon_abs_max(int32_t mn, int32_t mx) { return (-mn > mx) ? -mn : mx; }
+
+// Convertit Q8.8 (65536 = 360°) en degrés entiers arrondis au plus proche + offset 100
+static uint8_t mon_q8_8_to_deg_offset100(int32_t val_q8_8) {
+    int32_t deg = (val_q8_8 * 45 + ((val_q8_8 >= 0) ? 4096 : -4096)) / 8192;   // 360/65536 = 45/8192 ; "/" (not ">>") so that negative values are also rounded to the nearest
+    return mon_sat(100 + deg);
+}
+
+// Convertit 0.1° en degrés entiers arrondis au plus proche + offset 100
+static uint8_t mon_degx10_to_deg_offset100(int32_t val_x10) {
+    int32_t deg = (val_x10 + ((val_x10 >= 0) ? 5 : -5)) / 10;
+    return mon_sat(100 + deg);
+}
+
+
+// CPROT_PHASE_NOMINAL_FULL_COUNTS (1000 counts = 40 A) is defined in current_protection.h
+ 
+// Facteur multiplicatif précalculé en Q16 pour convertir i_counts en % (x 100 * 65536 / counts_nom)
+#define MON_PHASE_PCT_MUL_Q16             ((100UL * 65536UL + (CPROT_PHASE_NOMINAL_FULL_COUNTS / 2UL)) / CPROT_PHASE_NOMINAL_FULL_COUNTS)
+
+// Facteur multiplicatif précalculé en Q16 pour convertir idc_15b en % (x 5 * 65536 / batt_max_x10)
+#define MON_IDC_PCT_MUL_Q16               ((5UL * 65536UL + (CPROT_HW_BATT_CURRENT_MAX_FULL_X10 / 2UL)) / CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
+
+// % courant phase arrondi au plus proche (1 seule multiplication + shift)
+static uint8_t mon_phase_pct(uint32_t imag2) {
+    uint32_t i_counts = sf_isqrt(imag2);
+    uint32_t pct = (i_counts * MON_PHASE_PCT_MUL_Q16 + 32768u) >> 16;
+    return mon_sat((int32_t)pct);
+}
+
+// % courant batterie arrondi au plus proche (1 seule multiplication + shift)
+static uint8_t mon_idc_pct(uint32_t idc15) {
+    uint32_t pct = (idc15 * MON_IDC_PCT_MUL_Q16 + 32768u) >> 16;
+    return mon_sat((int32_t)pct);
+}
+
+uint8_t get_monitor_value(uint8_t id) {
+    uint8_t no_corr = (mon_corr_max == -MON_NONE);
+    uint8_t no_psi  = (mon_psi_max_x10 == -MON_NONE); // 255 = pas encore d'échantillon
+
+    switch (id) {
+        // --- Angles instantanés (degrés arrondis + 100) ---
+        case MON_LEAD_BASE:         return mon_q8_8_to_deg_offset100((int32_t)ui16_lead_base_total_q8_8);
+        case MON_LEAD_CORR:         return mon_q8_8_to_deg_offset100(lead_corr_q8_8);
+        case MON_LEAD_FW:           return mon_q8_8_to_deg_offset100(fw_lead_offset_q8_8);
+        case MON_LEAD_TOTAL:        return mon_q8_8_to_deg_offset100((int32_t)ui16_lead_total_q8_8);
+
+        // --- Angles Min / Max (degrés arrondis + 100) ---
+        case MON_LEAD_BASE_MAX:     return mon_q8_8_to_deg_offset100(mon_lead_base_max);
+        case MON_LEAD_CORR_MIN:     return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_corr_min);
+        case MON_LEAD_CORR_MAX:     return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_corr_max);
+        case MON_LEAD_CORR_ABS_MAX: return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_abs_max(mon_corr_min, mon_corr_max));
+        case MON_LEAD_FW_MAX:       return mon_q8_8_to_deg_offset100(mon_fw_max);
+        case MON_LEAD_TOTAL_MAX:    return mon_q8_8_to_deg_offset100(mon_lead_total_max);
+
+        // --- Angle PSI (degrés arrondis + 100) ---
+        case MON_PSI_MIN:           return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_psi_min_x10);
+        case MON_PSI_MAX:           return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_psi_max_x10);
+        case MON_PSI_ABS_MAX:       return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_abs_max(mon_psi_min_x10, mon_psi_max_x10));
+
+        // --- Duty cycle & Courants (% arrondis au plus proche) ---
+        case MON_DUTY_MAX:          return mon_sat(((int32_t)mon_duty_max * 100 + 32768) >> 16); // 65536 = 100%
+        case MON_IMAG2_MAX:         return mon_phase_pct(ui32_Imag2_max);
+        case MON_IMAG2_REG_MAX:     return mon_phase_pct(mon_imag2_reg_max);
+        case MON_IMAG2_FILT_MAX:    return mon_phase_pct(mon_imag2_filt_max);
+        case MON_IDC_MAX:           return mon_idc_pct(ui32_mon_idc_max_15b);
+        case MON_IDC_FILT_MAX:      return mon_idc_pct((uint32_t)mon_idc_filt_max << 5);
+
+        // --- Erreurs ---
+        case MON_ERROR_FLAGS: {
+            uint8_t f = mon_flags;            // bits 2 and 3 (set by systick_security_checks)                                                                 // bits 2 and 3 (set by systick_security_checks)
+            if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 1;                                   // regulation phase
+            if (mon_idc_filt_max > MON_IDC_NOMINAL_STEPS) f |= 2;                                   // filtered battery current above the nominal (same result as steps x 0.16 A > 21 A)
+            if (fault_idc_fast || fault_comparator
+                    || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 16;      // fatal battery (latched until power off, not cleared by the reset)
+            if (fault_phase_current_peak) f |= 32;                                                  // fatal phase (idem)
+            return f;
+        }
+        case MON_ERROR_CODE:        return ui8_current_protection_code;
+
+        default:                    return 0;
+    }
+}
+
 
 // ---------------------------------------------------
 // ---------------------------------------------------
@@ -935,14 +1029,9 @@ static void update_field_weakening(uint32_t ui32_vel, uint32_t ui32_vbat_adc)
 // ---------------------------------------------------
 void update_lead_angle(void)
 {
-    if (!tables_initialized)
-        init_lead_tables();
-
-    tick_5ms++;
-    if (tick_5ms < 5)
-        return; // update à 200 Hz
-    tick_5ms = 0;
-
+    
+    if (!tables_initialized) init_lead_tables();
+    
     // to debug filling the tab
     //debug_velocity_tab = velocity_tab[debug_tab_index];
     //debug_lead_base_q8_8 = lead_base_q8_8[debug_tab_index];
@@ -1003,7 +1092,7 @@ void update_lead_angle(void)
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
-        if (((uint32_t) pll_velocity_used >= hall_low_speed_threshold) && (ui16_g_duty_cycle > 0)) mon_psi(Id_filt, Iq_filt);
+        if (((uint32_t) pll_velocity_used >= hall_low_speed_threshold) && (ui16_g_duty_cycle > 0)) mon_psi(Id_filt, Iq_filt); // update psi monitoring
         i32_id_fw_q4 += ((Id_filt << 4) - i32_id_fw_q4) >> FW_ID_FILTER_SHIFT;   // for the FW limit (new measurement only)
 #if (LEAD_BASE_NEW == 1)
         // Iq for the lead base: light IIR (tau = 80 ms) only on a new measurement, which removes the noise but follows the load faster than the correction (16 deg/s max)
@@ -1057,6 +1146,9 @@ void update_lead_angle(void)
     i32_lead_total_q8_8 += (((int32_t) i16_lead_manual_offset_x10) * 4660) >> 8; // 0.1 degree -> units of 360/65536 degree (4660/256 = 65536/3600); no division
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
+   // road monitor (200 Hz): same speed condition as the reset of the correction above
+    mon_update_200hz((uint8_t) !((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)));
+
     #if (DEBUG_SLOW_FILTERS == (1))
     update_slow_filters();   // slow filters and derived values for ucProbe (tests)
     #endif
@@ -1072,8 +1164,6 @@ static uint16_t t_idc_slow_persist = 0;
 static uint16_t t_ramp_up_delay = 0; // compteur en ticks de SysTick (1 tick = 1 ms par exemple)
 static bool duty_limit_active = false;
 
-//static bool fault_current_rms = false;
-//static bool fault_Idc_slow = false;
 // soft threshold of the battery current (15 bits): computed in ebike_app.c from the battery limit given by the display (same in street and off-road)
 volatile uint16_t ui16_idc_slow_warn_15b = CPROT_IDC_SLOW_WARN_HW_15B;
 
@@ -1101,6 +1191,7 @@ void systick_security_checks(void){
             t_current_rms_persist--;
             if (!fault_current_rms) cprot_report_soft(CPROT_SOFT_PHASE_RMS); // only at the beginning of the protection
             fault_current_rms = true;
+            mon_flags |= MON_FLAG_SOFT_PHASE;   // road monitor
             duty_limit_active = true;
             t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
         }
@@ -1114,6 +1205,7 @@ void systick_security_checks(void){
             t_idc_slow_persist--;
             if (!fault_Idc_slow) cprot_report_soft(CPROT_SOFT_IDC_SLOW); // only at the beginning of the protection
             fault_Idc_slow = true;
+            mon_flags |= MON_FLAG_SOFT_BATT;    // road monitor
             duty_limit_active = true;
             t_ramp_up_delay = RAMP_UP_DELAY_TICKS; // bloque le ramp-up
         }
@@ -1175,8 +1267,6 @@ uint8_t systick_current_limit_active(void) {
 extern volatile int32_t debug_iq;       // motor.c (signed, > 0 = motor torque: to be checked)
 extern volatile uint8_t ui8_motor_enabled;       // ebike_app.c
 volatile uint8_t ui8_brake_long = 0;
-// phase current regulation: square of the peak amplitude (ADC counts², as ui32_Imag2_reg); can be lowered
-//volatile uint32_t ui32_imag2_regul_max = CURRENT_REG2;
 
 // return 1 when the duty cycle is managed here
 static uint8_t shift_brake_control(void) {

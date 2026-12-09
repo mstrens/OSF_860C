@@ -348,14 +348,15 @@ uint8_t ui8_pedal_torque_knee_adc_percent= 10; // filled with buffer[50] = value
 
 uint32_t ui32_current_1_rotation_ma = 0; // average current over 1 electric rotation
 
-uint8_t ui8_lead_angle_to_display = 10; // select the lead angle to transmit to the display
+//uint8_t ui8_lead_angle_to_display = 10; // select the lead angle to transmit to the display
                                        // 10 = total lead angle, 
 									   // 11 =  part of base lead angle depending on rpm
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
 									   // 14 = correction based on Id 
 // added to select one field that can be monitored on display (when it is the max of a field, it can be reset switching the light on or off - pressing M key )
-uint8_t ui8_select_field_to_monitor = 0;
+uint8_t ui8_field_id1_to_monitor = 0; // based on index in an array. Value in array received in rx_buffer[52] from communication frame = torque angle adj on 860c display
+uint8_t ui8_field_id2_to_monitor = 0; // based Value received in rx_buffer[81] from communication frame = coaster threshold on 860C display
 
 // system functions
 static void get_battery_voltage(void);
@@ -2625,6 +2626,62 @@ void ebike_control_lights(void)
      ------------------------------------------------------------------------------------------------------------------*/
 }
 
+// Retourne l'index (0 à 40) correspondant à la valeur exacte, ou 255 si non trouvée.
+uint8_t get_torque_angle_index(uint8_t val) {
+    // 1. Cas rapide (O(1)) : couvre les index 19 à 40 (valeurs 37 à 16)
+    if (val <= 37) {
+        if (val >= 16) {
+            return 56 - val;
+        }
+        return 255; // Hors limites (< 16)
+    }
+
+    // 2. Arbre de recherche binaire pour les index 0 à 18 (valeurs 39 à 160)
+    // Pivot central : index 9 (valeur 66)
+    if (val >= 66) {
+        if (val >= 96) { // Index 0 à 4
+            if (val >= 120) {
+                if (val == 160) return 0;
+                if (val == 138) return 1;
+                if (val == 120) return 2;
+            } else {
+                if (val == 107) return 3;
+                if (val == 96)  return 4;
+            }
+        } else { // Index 5 à 9
+            if (val >= 74) {
+                if (val == 88) return 5;
+                if (val == 80) return 6;
+                if (val == 74) return 7;
+            } else {
+                if (val == 70) return 8;
+                if (val == 66) return 9;
+            }
+        }
+    } else { // Index 10 à 18 (valeurs 39 à 63)
+        if (val >= 50) { // Index 10 à 14
+            if (val >= 56) {
+                if (val == 63) return 10;
+                if (val == 59) return 11;
+                if (val == 56) return 12;
+            } else {
+                if (val == 52) return 13;
+                if (val == 50) return 14;
+            }
+        } else { // Index 15 à 18
+            if (val >= 44) {
+                if (val == 47) return 15;
+                if (val == 44) return 16;
+            } else {
+                if (val == 42) return 17;
+                if (val == 39) return 18;
+            }
+        }
+    }
+
+    return 255; // Valeur intermédiaire non présente dans le tableau
+}
+
 
 void fillRxBuffer(void)
 {
@@ -2891,59 +2948,26 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[16] = (uint8_t) (ui16_motor_speed_erps & 0xff);
 		ui8_tx_buffer[17] = (uint8_t) (ui16_motor_speed_erps >> 8);
 		
-		// FOC angle
+		// FOC angle ---- reused to transmit a user selected field (see also tx_buffer[20] for another field)
 		//ui8_tx_buffer[18] = (uint8_t)(ui16_lead_total_q8_8 >> 8);
-		// modified by mstrens to allow to select the lead angle to display
-		//ui8_lead_angle_to_display = 0; // select the lead angle to transmit to the display
-                                       // 10 = total lead angle, 
-									   // 11 =  part of base lead angle depending on rpm
-									   // 12 =  part of base lead angle depending on current
-									   // 13 = base lead angle (sum of 2 parts)
-									   // 14 = correction based on Id 
-			uint8_t ui8_lead_angle_temp;
-			switch (ui8_lead_angle_to_display) {
-			case 11:
-				ui8_lead_angle_temp = (int16_t)(ui16_lead_base_rpm_q8_8 >> 8);
-				break;
-			case 12:
-				ui8_lead_angle_temp = (int16_t)(ui16_lead_base_current_q8_8 >> 8);
-				break;
-			case 13:
-				ui8_lead_angle_temp = (int16_t)(ui16_lead_base_total_q8_8 >> 8);
-				break;
-			case 14:
-				ui8_lead_angle_temp = (uint8_t)(ui16_lead_corr_q8_8 >> 8);
-				break;
-			default :
-				ui8_lead_angle_temp = (uint8_t)(ui16_lead_total_q8_8 >> 8);
-				break;		
-		}
-		if (ui8_lead_angle_temp < 128) { 
-			ui8_tx_buffer[18] = ui8_lead_angle_temp;  // use when positive displayed values will be 0, 1, 2, 4, 5, 7
-		} else {
-			// Display apply a ratio *14/10; it can't display more than 255 (uint8) ,nor negative figures.
-			// here we want that e.g. 255 (=-1,4°) becomes 201, 254 (-2,8°) becomes 203 ; 253=>204, ...; so the 2 of 2xx replaces the sign
-			// so negative values will becomes 201, 203, 204, 205, 207
-			ui8_tx_buffer[18] = (2000U/14 + 1 + 256U) - ui8_lead_angle_temp; 
-		}
-		// the last current protection (latched) has the priority over the lead angle; 129..143 can not be produced by the lead angle encoding above
-		if (ui8_current_protection_code != CPROT_NONE) {
-			ui8_tx_buffer[18] = ui8_current_protection_code;
-		}
+		// modified by mstrens to allow to transmit different fields 
+		// selected field is identified in ui8_field_id2_to_monitor.
+		// It is received in rx_buffer[81] in communication frame (= coaster brake threshold on display)
+		// Display allow to select value from 5 up to 40
+		// We have to take care that the display applies a ratio *14/10 on each received value prior to display it
+		// So we have to convert the value before sending to get nearly the expected value on the display
+		uint8_t ui8_true_to_send = get_monitor_value(ui8_field_id2_to_monitor) ; // Get value to display
+		// Strictement identique à ((val * 10 + 9) / 14) pour tout uint8_t, en 2 cycles CPU
+		// send converted value
+		ui8_tx_buffer[18] = (((uint32_t)ui8_true_to_send * 10 + 9) * 2341) >> 15;
 
 		// system state
 		// a soft current protection is shown with the existing overcurrent flag, only while it limits the duty (ui8_m_system_state itself is not changed)
 		ui8_tx_buffer[19] = ui8_m_system_state | (systick_current_limit_active() ? ERROR_BATTERY_OVERCURRENT : 0);
 
-		// send motor_current_x5
-		ui8_tx_buffer[20] = ui8_motor_current_filtered_x5;
-		// road monitor: parameter 20..36 replaces the motor current by a monitored value
-		if ((ui8_select_field_to_monitor >= 20) && (ui8_select_field_to_monitor <= 36)) {
-			ui8_tx_buffer[20] = monitor_get(ui8_select_field_to_monitor);
-		} else {
-			ui8_tx_buffer[20] = ui8_motor_current_filtered_x5;
-		}
-	 
+		// send motor_current_x5 -------- Reused to transmit a second selected field (see also tx_buffer[18] for the other)
+		ui8_tx_buffer[20] = get_monitor_value(ui8_field_id1_to_monitor);
+		
 		// wheel_speed_sensor_tick_counter
 		ui8_tx_buffer[21] = (uint8_t) (ui32_wheel_speed_sensor_ticks_total & 0xff);
 		ui8_tx_buffer[22] = (uint8_t) ((ui32_wheel_speed_sensor_ticks_total >> 8) & 0xff);
@@ -3065,11 +3089,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		//ui8_adc_pedal_torque_range_adj = ui8_rx_buffer[51]; // original code
 		ui8_pedal_torque_knee_adc_percent = ui8_rx_buffer[51] ; // mstrens reused ui8_adc_pedal_torque_range_adj
 		
-		// Torque ADC angle adjustment (0 / 40)
+		// Torque ADC angle adjustment : 41 values in an array
+		// to get a value in range 0...40, index in array must be reteived
 		// ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52]; // previous code; not used anymore, it could be use to select a field to be sent in phase curent 
 		// reuse ui8_rx_buffer[52] to select one field to monitor (usualy the max of a data that is reset with a light change using a long press on M key)
-		ui8_select_field_to_monitor =   ui8_rx_buffer[52];
-
+		// this select the field to transmit in tx_buffer[20]
+		ui8_field_id1_to_monitor =   get_torque_angle_index(ui8_rx_buffer[52]);
+		
 		// end of mstrens change
 		
 		// Parameters for torque ADC offset adjustment
@@ -3131,12 +3157,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// coast brake threshold
 		//ui8_coaster_brake_torque_threshold = ui8_rx_buffer[81];
 		// modified by mstrens to select the lead angle to display
-		ui8_lead_angle_to_display = ui8_rx_buffer[81]; // select the lead angle to transmit to the display
-                                       // 10 = total lead angle, 
-									   // 11 =  part of base lead angle depending on rpm
-									   // 12 =  part of base lead angle depending on current
-									   // 13 = base lead angle (sum of 2 parts)
-									   // 14 = correction based on Id
+		ui8_field_id2_to_monitor = ui8_rx_buffer[81]; // select the field to transmit to the display in tx_buffer[18]
 
 		//ui8_m_adc_lights_current_offset = (uint16_t) ui8_rx_buffer[82];
 		// lights configuration
