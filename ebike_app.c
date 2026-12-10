@@ -2802,7 +2802,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		ui8_temp = ui8_rx_buffer[5];
 		// lights state
-		if (ui8_lights_state != (ui8_temp & 1)) ui8_mon_reset_request = 1; // road monitor: long press on M resets min/max
+		if (ui8_lights_state != (ui8_temp & 1)) ui8_mon_reset_request = 1; // road monitor: short press on M resets min/max
 		ui8_lights_state = ui8_temp & 1;
 		// walk assist
 		uint8_t ui8_walk_assist = (ui8_temp & 2) >> 1;
@@ -3095,7 +3095,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// Torque ADC angle adjustment : 41 values in an array
 		// to get a value in range 0...40, index in array must be reteived
 		// ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52]; // previous code; not used anymore, it could be use to select a field to be sent in phase curent 
-		// reuse ui8_rx_buffer[52] to select one field to monitor (usualy the max of a data that is reset with a light change using a long press on M key)
+		// reuse ui8_rx_buffer[52] to select one field to monitor (usualy the max of a data that is reset with a light change using a short press on M key)
 		// this select the field to transmit in tx_buffer[20]
 		ui8_field_id1_to_monitor =   get_torque_angle_index(ui8_rx_buffer[52]);
 		

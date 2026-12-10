@@ -111,20 +111,24 @@ See the instructions on the mbrusa site (see links above)
 
 # 5.Fill your parameters on the display
 
-See the instructions on the mbrusa site (see links above).
-Still, for TSDZ8, the configuration of the torque sensor is totally different and some fields have been reused (misused).
-Take care that the labels were made for TSDZ2 and does not always match the way TSDZ8 uses the fields (sorry for this confusion). Here the way to fill each field:
+See the instructions on the mbrusa site (see links above) for general use.
+Still, take care that some changes were made for TSDZ8 mainly, but not only, for torque sensor and for assist mode and assist levels.
+Take care also that some labels does not always match the way TSDZ8 uses the fields (sorry for this confusion).
+
+## 5.1 Torque menu:
+For TSDZ8, the configuration of the torque sensor is totally different and some fields have been reused (misused).
 * Assist w/o pedal: Enable to get motor assistance once you press the pedals even without rotating them. 
 Recommended keeping disabled if you do not have brake sensors installed.
 * Torque ADC threshold : ADC pedal push threshold, for immediate start without rotation. 
 CAUTION: By enabling the BOOST function at the same time, the effect increases! This can 
 cause greater transmission stress.Typical value = 10
 * Coast brake : enable/disable : not used for TSDZ8
-* Coast brake ADC : this field is "re-used" in order to let you select the type of lead angle to be displayed in the output field named "FOC". This can be useful to check that the firmware uses some good parameters for best efficency. In fact, the name "FOC" should best be named "Lead angle". For best efficiency, the lead angle must vary with motor speed (RPM) and current. This version of OSF tries to optimise the lead angle in 2 ways. First it calculates a "base lead angle" basedd on RPM (using 2 tables ) and a ratio angle per current. Second it adds to the base lead angle a correction angle trying to keep the "unproductieve current" (usually named Id in real FOC program) close to zero. At this stage, I am not sure that OSF parameters are the best one. So it can be usefull to have a look at the base lead angle, at the correction angle and at the total. Coast brake ADC allow you to select one angle (10 = total lead angle(default), 11 =  part of base lead angle depending on rpm , 12 =  part of base lead angle depending on current, 13 = base lead angle (sum of 2 parts), 14 = correction based on Id). Please note that the correction lead angle can be negative while the 860c displays only positieve number. Therefore, negative values starts with "2é instead of "-". So 201 means -1, 202 means -2 , etc... Best would be to adapt RPM and current ratio in order to keep correction angle close to 0 (avoiding the automatic but still slower correction) 
+* Coast brake ADC : this field is "re-used" in order to let you select one data to be displayed. This data would be displayed in the  field named "FOC" on "Technical" menu. 
+* Torque angle adj : this field is also "re-used" in order to let you select one data to be displayed. This data would be displayed in the field named "motor current" being part of the variables in the main 3 screens.  
+Those 2 last options can be useful to check overcurrent issues and Lead angle tuning. See developper section (below to know the possible codes and their meaning)
 
 
 For other fields see below.
-
 
 The torque sensor value does not grow regularly whith the weight applied on the pedal.
 From a "knee" weight, the torque value trends to saturate (grows much slower).
@@ -145,31 +149,34 @@ Still, for "Torque offset adj", this tool will propose a value 20. Please note t
 Note: if you can't (do not want) calibrate the torque sensor, you can try using values found on some other TSDZ8 motor : Calibration: Disabled ; Torque adc step = 46 ; Torque adc step adv = not used so doe snot matter ; Torque offset adj = 20 ; Torque range adj = 6 ; Torque angle adj = 20 ;  Torque adc max = 420. Still it is very important that you note the torque ADC with no weight for your motor and fill it in "Torque adc offset" because a wrong value can generate an ERR 02 that stops the motor.
 In fact at power on, the user is supposed not pressing on the pedal during the first 3 seconds. The firmware reads the torque sensor and compares the value with ("Torque ADC offset" + "Torque offset adj") defined on the display. If the actual value is higher, there is a risk that the motor starts without pressing on the pedal. Therfore the error 02 is generated.  If the actual value is lower than ("Torque ADC offset" - 60), there is probably also something wrong and ERR 02 is also generated.
  
+## 5.2 Assist mode and assist levels (IMPORTANT)
 
-Here some remarks about some other configuration parameters  
-
-* Important note for assist modes. In TSDZ2 and previous TSDZ8 OSF version, the assistance you got is proportional to the level values (between 1 and 254) you fill for the assist mode.  Futhermore it depends on the assist mode (in torque assist, it is propotional to the pressure on the pedal, in eMTB mode to the square of the pressure, in power mode to the product of pressure and cadence). In this version, for those 3 assist modes, the assistance depends only on the pressure on the pedal (= torque) but the value you fill for the assist level offers you much more control on the way assistance is generated.
-The value can still be between 0 and 249 (automatically limitted to 249 inside OSF) but it allows you to specify separately:
-    * The max current percentage (can be 0=20%, 1=40%, 2=60%, 3=80%, 4=100%) 
-    * The pedal weight where the max current is reached = saturation weight (can be 0=16, 1=20, 2=24, 3=28, 4=32, 5=36, 6=40, 7=48, 8=64, 9=88 kg)
-    * The curve to be applied to convert torque to current (can be 0=LOW, 1=Medium, 2=High, 3=Linear, 4=Decrease). This has a direct impact on the progressivity. "Low" means that the current is very very low for low weight and grow more and more up to reach max current percentage for the saturation weight (=concave curve). "Medium" is similar to Low but already closier to a linear curve. It is similar to eMTB (=quadratic). "High" is even closier to linear curve; "Linear" means that current is proportional to the pressure on the pedal (up to the maximum percentage). "Decrease" means that the current grows very fast low weight but grows much less when weight becomes close to the saturation weight (=convex curve).
-
-    The value to fill is (max current * 50 ) + (saturation weight * 5) + (curve).
-    E.g. For Max current 60% reached at 28 kg with a linear curve, level would be 2*50 + 3*5 + 3 = 118
+In TSDZ2 and previous TSDZ8 OSF version, the assistance you get is proportional to the level values (between 1 and 254) you fill for the assist mode.  Futhermore it depends on the assist mode (in torque assist, it is propotional to the pressure on the pedal, in eMTB mode to the square of the pressure, in power mode to the product of pressure and cadence). In this version, for those 3 assist modes, the assistance depends only on the pressure on the pedal (= torque) but the value you fill for the assist level offers you much more control on the way assistance is generated.
 
 
-    Take care that a higher value does not always give more assistance for the same weight. In order to let you see the curves you get for each level, you can try the tool "TSDZ8_Assist_curve_generator.html" in the Doc folder. Please note that this tools also allows to redefine the profile of the 5 curves and the 10 saturation weights but then you have to adapt some code in the firmware and recompile yourself (see array variables "assist_curve_lut" and "assist_cmax_kg" in "ebike_app.c" file).
-    You can find some more details about the way to use this html tool in the file "TSDZ8_Assist_curve_generator.md" in the same Doc folder.
+For TSDZ8, the value can still be between 0 and 249 (automatically limitted to 249 inside OSF) but it allows you to specify separately:
+* The max current percentage (can be 0=20%, 1=40%, 2=60%, 3=80%, 4=100%) 
+* The pedal weight where the max current is reached = saturation weight (can be 0=16, 1=20, 2=24, 3=28, 4=32, 5=36, 6=40, 7=48, 8=64, 9=88 kg)
+* The curve to be applied to convert torque to current (can be 0=LOW, 1=Medium, 2=High, 3=Linear, 4=Decrease). This has a direct impact on the progressivity. "Low" means that the current is very very low for low weight and grow more and more up to reach max current percentage for the saturation weight (=concave curve). "Medium" is similar to Low but already closier to a linear curve. It is similar to eMTB (=quadratic). "High" is even closier to linear curve; "Linear" means that current is proportional to the pressure on the pedal (up to the maximum percentage). "Decrease" means that the current grows very fast low weight but grows much less when weight becomes close to the saturation weight (=convex curve).
 
-    Note: the power assist mode uses the assist levels you define for this mode but the assistance does not depend anymore on the cadence. In previous OSF versions(without curves), the assistance was proportional to the product of torque and cadence. Therefore, assistance was very low for low cadences and an option "startup boost" had been foreseen as work around. This option is not used anymore even if enabled in your setup.
+The value to fill is (max current * 50 ) + (saturation weight * 5) + (curve).
+E.g. For Max current 60% reached at 28 kg with a linear curve, level would be 2*50 + 3*5 + 3 = 118
 
-    Note: you can use different curves in the same assist mode (e.g. linear on level 1 and Medium on level 2)
+
+Take care that a higher value does not always give more assistance for the same weight. In order to let you see the curves you get for each level, you can try the tool "TSDZ8_Assist_curve_generator.html" in the Doc folder. Please note that this tools also allows to redefine the profile of the 5 curves and the 10 saturation weights but then you have to adapt some code in the firmware and recompile yourself (see array variables "assist_curve_lut" and "assist_cmax_kg" in "ebike_app.c" file).
+You can find some more details about the way to use this html tool in the file "TSDZ8_Assist_curve_generator.md" in the same Doc folder.
+
+Notes:
+* the power assist mode uses the assist levels you define for this mode but the assistance does not depend anymore on the cadence. In previous OSF versions(without curves), the assistance was proportional to the product of torque and cadence. Therefore, assistance was very low for low cadences and an option "startup boost" had been foreseen as work around. This option is not used anymore even if enabled in your setup. On the opposite, it could be that you have to enable the smooth start option to reduce the assistance at start up.
+
+* You can use different curves in the same assist mode (e.g. linear on level 1 and Medium on level 2)
     
-    Note: The "Hybrid" assist mode combines the power and the torque assist modes in such a way that you get the maximum assistance of both (for the level being selected and the current pedal pressure). At any time, for the selected level (1,2,...9) OSF calculates the motor power that should be delivered using the parameter defined for power and for torque and OSF provides the highiest motor power. So, it is possible e.g. to get a linear curve at low torque and a quadratic curve at high torque. If you want to experiment this, I recommend using the tool "TSDZ8_Assist_curve_generator.html". It does not display the "combined" curve but you can easily imagine the result if you fill your power (e.g. 68) and torque (e.g. 121) parameters in 2 different levels (e.g. 8 and 9) and look at the "upper" part of the 2 curves. Then on your display, for the same assist level (E.G. 1) fill the parameter from level 8 (e.g. 68) in power mode and the one from level 9 (e.g. 121) in torque mode. If you fill the same value in power and torque mode, you will get the same assistance in hybrid mode too. 
+* The "Hybrid" assist mode combines the power and the torque assist modes in such a way that you get the maximum assistance of both (for the level being selected and the current pedal pressure). At any time, for the selected level (1,2,...9) OSF calculates the motor assistance that should be delivered using the parameters defined for power and for torque and OSF provides the highiest assitance. So, it is possible e.g. to get a linear curve at low torque and a quadratic curve at high torque (each having a different max current % at a different pedal weight). If you want to experiment this, I recommend using the tool "TSDZ8_Assist_curve_generator.html". It does not display the "combined" curve but you can easily imagine the result if you fill your power (e.g. 68) and torque (e.g. 121) parameters in 2 different levels (e.g. 8 and 9) and look at the "upper" part of the 2 curves. Then on your display, for the same assist level (E.G. level 1) fill the parameter from level 8 (e.g. 68) in power mode and the one from level 9 (e.g. 121) in torque mode. If you fill the same value in power and torque mode, you will get the same assistance in hybrid mode too. 
 
 
+## 5.3 Others
 * If you use throttle, you have  to set up the limits (min and max) provided by your sensor. In menu "Motor temperature" you have to declare that sensor is used for throttle and you have to fill the min and max values. To know them you have to use menu "Technical" and look at ADC throttle field. Note the min and max values when pressing throttle. For min, it is safe to enter a value that is slightly higher that what you read (to avoid unexpected start of the motor)
-
+* In 
 
 # IMPORTANT NOTES
 * Installing this firmware will void your warranty of the TSDZ8 mid drive.
@@ -226,3 +233,54 @@ Note : it is also possible to flash the code directly from VS Code at the same t
 
 Note: if you compile the firmware yourself, the generated hex file to upload is named "mtb-example-xmc-gpio-toggle.hex" and is present in
 folder "test_gpio_in/build/tsdz8_for_GPIO_TEST/Debug" or in "test_gpio_in/build/last_config" (depending if you use the menu Run/start debugging or the menu Terminal/Run build task)
+
+Note : to monitor some issues, it is possible to get some data on the display. On top of the usual data (speed, power, current, ...You can select up to 2 data from the list below. It requires to put, in the display, their Id in field torque angle adj and/or coaster brake threshold (see section 5.2)
+
+Here the list of field that can be transmitted
+
+
+| Field | Id | Unit | Type | Field meaning |  % based on |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| `MON_LEAD_BASE` | 5 | 100+° | actual | Lead base | |
+| `MON_LEAD_CORR` | 6 | 100+° | actual | Lead correction | |
+| `MON_LEAD_FW` | 7 | 100+° | actual | Lead FW | |
+| `MON_LEAD_TOTAL` | 8 | 100+° | actual | Lead total | |
+| `MON_LEAD_BASE_MAX` | 9 | 100+° | max | Lead base | |
+| `MON_LEAD_CORR_MIN` | 10 | 100+° | min | Lead correction | |
+| `MON_LEAD_CORR_MAX` | 11 | 100+° | max | Lead correction | | 
+| `MON_LEAD_CORR_ABS_MAX` | 12 | 100+° | abs max | Lead correction | | 
+| `MON_LEAD_FW_MAX` | 13 | 100+° | max | Lead FW | | 
+| `MON_LEAD_TOTAL_MAX` | 14 | 100+° | max | Lead total | | 
+| `MON_PSI_MIN` | 15 | 100+° | min | Current unprod./ prod | | 
+| `MON_PSI_MAX` | 16 | 100+° | max | Current unprod./ prod | | 
+| `MON_PSI_ABS_MAX` | 17 | 100+° | abs max | Current unprod./ prod | | 
+| `MON_DUTY_MAX` | 18 | % | max | Pwm duty |  100 (= 100 %, i.e. 65536) |
+| `MON_IMAG2_REG_MAX` | 19 | % | max | Phase curr. regulation |  Nominal phase current (40A)  |
+| `MON_IMAG2_FILT_MAX` | 20 | % | max | Phase current filt. |  Nominal phase current (40A)  |
+| `MON_IMAG2_MAX` | 21 | % | max | Phase current |  Nominal phase current (40A)  |
+| `MON_IDC_FILT_MAX` | 22 | % | max | Batt. current filt. |  Nominal batt. current (21A)  |
+| `MON_IDC_MAX` | 23 | % | max | Batt. current |  | Nominal batt. current (21A)  |
+| `MON_ERROR_FLAGS` | 24 | binary | latch | see  file current protection.h | | 
+| `MON_ERROR_CODE` | 25 | code | latch | see  file current protection.h | | 
+
+
+*   Angles: all in degrees rounded to the nearest, with an offset of 100 (100 = 0 degree; psi, lead and correction). 255 = no sample since the reset (min/max of the correction and of psi only).
+*   Percentages refer to the FULL nominal values (40 A phase, 21 A battery)
+*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (short press on M) and during the first PROTECTION_START_DELAY_MS.
+*   The lead correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
+*   To display the error flags (24) use only coaster brake threshold parameter
+*   Using an Id outside the list will display the Id (or Id -1)
+
+
+
+Note 1: Meaning of the bit flags
+
+
+| Bit | Test | Meaning |
+| :---: | :--- | :--- |
+| 0 | `if (mon_imag2_reg_max > ui32_imag2_regul_max) f \|= 1;` | regulation phase |
+| 1 | `if ((uint32_t) mon_idc_filt_max * 160u > 100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) f \|= 2;` | filtered battery current above the nominal 21 A (never set while `CPROT_TEST_SCALE_PERCENT` < 100) |
+| 2 | `(fault_current_rms) mon_flags \|= 4;` | soft phase |
+| 3 | `(fault_Idc_slow) mon_flags \|= 8;` | soft battery |
+| 4 | `if (fault_idc_fast \|\| fault_comparator \|\| (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f \|= 16;` | fatal battery |
+| 5 | `if (fault_phase_current_peak) f \|= 32;` | fatal phase |

@@ -81,7 +81,7 @@
 
 * Angles: all in degrees rounded to the nearest, with an offset of 100 (100 = 0 degree; psi, lead and correction). 255 = no sample since the reset (min/max of the correction and of psi only).
 *   Percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT: with a scale of 60 %, the regulation limit is at 60 %.
-*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on M) and during the first PROTECTION_START_DELAY_MS.
+*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (short press on M) and during the first PROTECTION_START_DELAY_MS.
 *   The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
 *   The display filters the value (about 2 s to settle)
 *   Field 1 (tx_buffer[20], selected with the torque angle adj. of the display) is sent as it is: exact.
@@ -100,6 +100,40 @@
 * 5    if (fault_phase_current_peak) f |= 32;                                                        fatal phase
  */
 
+ // documentation about gear shift (and brake)
+/* =====================================================================================================
+ * 
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | Phase                     | Duration          | Controller & mechanical behavior                      |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 1. Cable movement         | 0 -> 30 ms        | shift_brake_control() (1 ms) lowers duty by 0.5 unit  |
+ * |                           |                   | per ms while Iq > deadband, to unload the chain       |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 2. Derailleur shift       | 30 -> 250 ms      | PWM active; duty regulated to keep Iq near 0, within  |
+ * |                           |                   | 50..100 % of the duty at brake start                  |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 3. Sensor pulse end       | release + 600 ms  | Duty held 50 ms, then ramp up limited to              |
+ * |                           |                   | SHIFT_RAMP_UP_STEP = 25 (Q8.8 per ms) for 550 ms      |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ * | 4. Real braking (> 1 s)   | > 1000 ms         | ui8_brake_long = 1: next 25 ms cycle calls            |
+ * |                           |                   | motor_disable_pwm() (stops phase timers 0..2 only)    |
+ * +---------------------------+-------------------+-------------------------------------------------------+
+ *
+ * Warm restart synchronization (motor_enable_pwm() & ISR0 in motor.c):
+ *  - Timer 4 (slice 3) keeps running when phases 0..2 are disabled, so ISR0/ISR1 and the VADC triggers
+ *    stay active and the PLL keeps tracking the rotor.
+ *  - motor_enable_pwm() first waits for Timer 4 to approach the valley (counting down), then masks
+ *    interrupts and asserts GSC80 just after the valley (counting up, <= 80 ticks).
+ *  - The ONE match (ISR0) has then already occurred: ISR0 is only delayed until interrupts are
+ *    unmasked, not lost. Timer 4 is set back by about 80 ticks at most (about 1.25 us).
+ *  - GSC80 starts the timers on a rising edge: it must be low before motor_enable_pwm() is called.
+ *  - On motor_just_starting, ISR0 resets the duty cycle and field weakening. pll_init() is skipped
+ *    only if the PLL has a valid speed (ui32_hall_step_q8_24 != 0), i.e. at least 10 valid Hall
+ *    transitions, no 50 ms timeout and a speed above RPM_LOW_SPEED (300 rpm).
+ *  - Restart is requested by ebike_control_motor() only if the brake is released, there is no fault,
+ *    the current target is > 0 and erps < ERPS_SPEED_OF_MOTOR_REENABLING.
+ * =====================================================================================================
+ */
 
 
 #ifndef CURRENT_PROTECTION_H_
