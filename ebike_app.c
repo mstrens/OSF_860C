@@ -2957,10 +2957,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// We have to take care that the display applies a ratio *14/10 on each received value prior to display it
 		// So we have to convert the value before sending to get nearly the expected value on the display
 		uint8_t ui8_true_to_send = get_monitor_value(ui8_field_id2_to_monitor) ; // Get value to display
-		// Strictement identique à ((val * 10 + 9) / 14) pour tout uint8_t, en 2 cycles CPU
-		// send converted value
-		ui8_tx_buffer[18] = (((uint32_t)ui8_true_to_send * 10 + 9) * 2341) >> 15;
-
+		if (ui8_field_id2_to_monitor == MON_ERROR_FLAGS){
+			ui8_tx_buffer[18] = 255; // send a dummy value when field is a combination of flags because the displayed value can differ from original value 
+		} else {
+			// Strictement identique à ((val * 10 + 9) / 14) pour tout uint8_t, en 2 cycles CPU
+			// send converted value
+			ui8_tx_buffer[18] = (((uint32_t)ui8_true_to_send * 10 + 9) * 2341) >> 15;
+		}
 		// system state
 		// a soft current protection is shown with the existing overcurrent flag, only while it limits the duty (ui8_m_system_state itself is not changed)
 		ui8_tx_buffer[19] = ui8_m_system_state | (systick_current_limit_active() ? ERROR_BATTERY_OVERCURRENT : 0);

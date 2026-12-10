@@ -70,7 +70,7 @@
 * MON_PSI_MIN:            15   100+°   min    Current unprod./ prod 
 * MON_PSI_MAX:            16   100+°   max    Current unprod./ prod
 * MON_PSI_ABS_MAX:        17   100+° abs max  Current unprod./ prod
-* MON_DUTY_MAX:           18    %      max    Pwm duty               ui16_g_duty_cycle                  100 (= 100 %, i.e. 65536)                                                   255 (=100%)
+* MON_DUTY_MAX:           18    %      max    Pwm duty               ui16_g_duty_cycle                  100 (= 100 %, i.e. 65536)
 * MON_IMAG2_REG_MAX:      19    %      max    Phase curr. regulation ui32_Imag2_reg                     Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
 * MON_IMAG2_FILT_MAX:     20    %      max    Phase current filt.    ui32_Imag2_filt                    Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
 * MON_IMAG2_MAX:          21    %      max    Phase current          ui32_Imag2                         Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
@@ -83,7 +83,12 @@
 *   Percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT: with a scale of 60 %, the regulation limit is at 60 %.
 *   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on M) and during the first PROTECTION_START_DELAY_MS.
 *   The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
-*   The display filters the value (about 2 s to settle) and the double conversion (OSF /1.4 then display x1.4) gives a resolution of about 1.4 unit: only 0..20 (codes) are exact.
+*   The display filters the value (about 2 s to settle)
+*   Field 1 (tx_buffer[20], selected with the torque angle adj. of the display) is sent as it is: exact.
+*   Field 2 (tx_buffer[18], selected with the coaster brake threshold) goes through x10/14 in OSF and x14/10 in the display: 28 % of the values (about 1 in 4) are 1 unit off, whatever the rounding.
+*         So for the error flags (24) use always field 1; to avoid wrong interpretation, a dummy value 254 is sent in field 2 
+*         For the error code (25), the codes have been choosen to avoid this issue.
+*   26..40 return their own number: use them to check what the display does.
 * Note 1: Meaning of the bit flags (bits 2, 3 are latched in systick_security_checks; the others are derived when the frame is built)
 * Bit  Test                                                                                          Meaning
 * 0    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 1;                                         regulation phase
@@ -93,7 +98,6 @@
 * 4    if (fault_idc_fast || fault_comparator
 *             || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 16;             fatal battery
 * 5    if (fault_phase_current_peak) f |= 32;                                                        fatal phase
-
  */
 
 

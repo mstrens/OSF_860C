@@ -964,7 +964,7 @@ uint8_t get_monitor_value(uint8_t id) {
 
         // --- Erreurs ---
         case MON_ERROR_FLAGS: {
-            uint8_t f = mon_flags;            // bits 2 and 3 (set by systick_security_checks)                                                                 // bits 2 and 3 (set by systick_security_checks)
+            uint8_t f = mon_flags;                                                                  // bits 2 and 3 (set by systick_security_checks)
             if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 1;                                   // regulation phase
             if (mon_idc_filt_max > MON_IDC_NOMINAL_STEPS) f |= 2;                                   // filtered battery current above the nominal (same result as steps x 0.16 A > 21 A)
             if (fault_idc_fast || fault_comparator
@@ -974,7 +974,7 @@ uint8_t get_monitor_value(uint8_t id) {
         }
         case MON_ERROR_CODE:        return ui8_current_protection_code;
 
-        default:                    return 0;
+        default:                    return (id <= 40) ? id : 0;   // 26..40 = calibration pages: they return their own number (shows what the display does to the value);
     }
 }
 
