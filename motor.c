@@ -886,20 +886,33 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 
     if (motor_just_starting) {  // is true at first run and at each motor_enable
         motor_just_starting = false;
-        valid_prev_hall_ticks = false;
         ui16_g_duty_cycle = 0;
         ui8_fw_reset_request = 1; // field weakening: restart from 0 (done in systick.c)
-        ui8_curr_hall_pattern_local = read_hall_pattern();
-        ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
-        ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
-        ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
-        pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
+        if (pll.ui32_hall_step_q8_24 == 0) { // speed unknown or null: (re)initialise; otherwise the PLL keeps tracking the rotor
+            valid_prev_hall_ticks = false;
+            ui8_curr_hall_pattern_local = read_hall_pattern();
+            ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
+            ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
+            ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
+            ui8_prev_hall_pattern = ui8_curr_hall_pattern_local;
+            ui16_prev_base_angle_q8_8 = ui16_curr_base_angle_q8_8;
+            pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
+        }
     }
 
     if (hall_event_pending_local) { // a new hall pattern occured (sequence number changed in hall ISR)
         uint8_t ui8_hall_events = (uint8_t) (hall_isr_sample_local.flags - ui8_hall_seq_isr0); // 1 normally
         if (ui8_hall_events > 1) debug_hall_events_missed += (uint16_t) (ui8_hall_events - 1); // only possible with 2 Hall events within one PWM period (glitch)
         ui8_hall_seq_isr0 = hall_isr_sample_local.flags;
+        // ignore invalid patterns (0 or 7) and irq without a change of pattern (glitch on one input)
+        if ((hall_isr_sample_local.pattern == 0) || (hall_isr_sample_local.pattern == 7)
+                || (hall_isr_sample_local.pattern == ui8_prev_hall_pattern)) {
+            hall_pattern_error_counter++;
+            hall_event_pending_local = false;
+        }
+    }
+
+    if (hall_event_pending_local) {
         // split hall ISR data (pattern & timestamp)
         uint16_t ui16_curr_hall_ticks = hall_isr_sample_local.ticks; // Extraction from ISR
         ui8_curr_hall_pattern_local = hall_isr_sample_local.pattern;  
@@ -932,13 +945,16 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         debug_us_2_fronts = ui16_us_between_2_hall_fronts;
         debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
         // check if hall calibration is required
-        if (!seq_ok) {
+        // speed is reliable only after 10 valid transitions without timeout (so no wrap of the 16 bits timer) and with a measured duration
+        bool calib_speed_ok = (pll.hall_transition_count >= 10) && (ui16_us_between_2_hall_fronts != 0)
+                              && (ui16_us_between_2_hall_fronts < DT_US_TO_CALIBRATE); // vitesse > 500 rpm
+        if (!calib_speed_ok) {
             if (hall_calib_state == HALL_CALIBRATING) hall_calib_state = HALL_TO_CALIBRATE;
-        } else if ((hall_calib_state == HALL_TO_CALIBRATE) && (ui16_us_between_2_hall_fronts < DT_US_TO_CALIBRATE)) { // vitesse > 500 rpm
+        } else if (hall_calib_state == HALL_TO_CALIBRATE) {
             hall_calib_state = HALL_CALIBRATING;
             hall_cal_total_count = 6*200;
             for(uint8_t i=0;i<6;i++) { hall_cal_sum[i]=0; hall_cal_count[i]=0; }
-        } else if ((hall_calib_state == HALL_CALIBRATING) && valid_prev_hall_ticks) {
+        } else if (hall_calib_state == HALL_CALIBRATING) {
             hall_cal_sum[ui8_prev_sector] += ui16_us_between_2_hall_fronts;
             hall_cal_count[ui8_prev_sector]++;
             hall_cal_total_count--;
@@ -1258,7 +1274,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     debug_motor_enable_cnt++;
     vadc_flush_and_reload_queues();       // IRQ actives : sa durée n'a pas d'importance
     
-    // wait during count down, in a window not too far from 0 (short masked time) but with margin
+    // first wait during count down, in a window not too far from 0 (short masked time) but with margin
     uint32_t ui32_pre_timeout = 2000U;
     uint16_t ui16_p1 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
     uint16_t ui16_p2;
@@ -1277,7 +1293,8 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     uint16_t ui16_t2;
     do {
         ui16_t2 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
-        if ((ui16_t2 >= 40U) && (ui16_t2 <= 120U) && (ui16_t2 < ui16_t1)) {
+        // counting UP just after the valley: the ONE match (ISR0) of this period has already occurred, so no ISR0 is lost
+        if ((ui16_t2 <= 80U) && (ui16_t2 > ui16_t1)) {
                 break;
         }
         ui16_t1 = ui16_t2;
@@ -1516,13 +1533,13 @@ __RAM_FUNC static __attribute__((always_inline)) inline int32_t phase_diff_q8_8(
 void pll_init(void)
 {
     // se baser sur le secteur courant et la base angle déjà préparés
-    uint16_t init_phase_q8_8 = ui16_curr_base_angle_q8_8;
+    uint16_t init_phase_q8_8 = ui16_curr_base_angle_q8_8 + HALL_OFFSET_Q8_8; // centre of the sector
     pll.ui32_phase_acc_q8_24 = ((uint32_t)init_phase_q8_8) << SPEED_FRAC_BITS;
     pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24 ;
     pll.ui32_pll_step_q8_24 = 0;
     pll.ui32_hall_step_q8_24 = 0;
     pll.i32_integrator_q8_19 = 0;
-    pll.ui16_last_hall_phase_q8_8 = init_phase_q8_8;
+    pll.ui16_last_hall_phase_q8_8 = ui16_curr_base_angle_q8_8; // the offset is added at timeout
     pll.hall_transition_count = 0;
     pll.pwm_counter = 0;
     pll.ui32_last_hall_pwm_count = 0;
@@ -1608,12 +1625,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
         new_angle = pll.ui32_phase_acc_q8_24 + step_q8_24;
     }
 
-    // Clamp final (garde la logique originale : cast signed avec wrap-safe)
-    if ((int32_t)(new_angle - pll.ui32_phase_acc_max_q8_24) > 0) {
-        pll.ui32_phase_acc_q8_24 = pll.ui32_phase_acc_max_q8_24;
-    } else {
-        pll.ui32_phase_acc_q8_24 = new_angle;
-    }
+    pll.ui32_phase_acc_q8_24 = new_angle; // already limited to the max here above
     
     g_pll_phase_q8_8 = pll.ui32_phase_acc_q8_24 >> SPEED_FRAC_BITS;
 
@@ -1666,7 +1678,17 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
     // --- update pwm counter to avoid timeout
     pll.ui32_last_hall_pwm_count = pll.pwm_counter;
 
-    if (!seq_ok) return; // keep phase & speed, next PWM increments by speed
+    if (!seq_ok) { // reverse rotation, bounce or missed front: restart from the sector centre with speed unknown
+        uint16_t hall_center_q8_8 = hall_phase_q8_8 + HALL_OFFSET_Q8_8;
+        pll.ui32_phase_acc_q8_24 = ((uint32_t)hall_center_q8_8) << SPEED_FRAC_BITS;
+        pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
+        pll.ui32_pll_step_q8_24 = 0;
+        pll.ui32_hall_step_q8_24 = 0;
+        pll.i32_integrator_q8_19 = 0;
+        pll.hall_transition_count = 0;
+        pll.pll_state = PLL_STATE_FREE;
+        return;
+    }
 
     // when speed is unknow, phase is aligned on hall + 30° and speed is set on 0 (no interpolation)
     if (pll.hall_transition_count < 10) {
@@ -1800,7 +1822,13 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
     }
     pll.ui32_pll_step_q8_24 = ui32_pll_step_q8_24;
     // we do not updateppl.ui32_phase_acc_q8_24 because we use PLL
-    pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
+    // max is referenced to the hall front (not to the estimated angle)
+    uint32_t ui32_max_q8_24 = (((uint32_t)hall_phase_q8_8) << SPEED_FRAC_BITS) + MAX_ANGLE_BETWEEN_HALL_Q8_24;
+    // if the estimated angle is already beyond this max (difference seen as more than 300 degrees), hold it
+    if ((ui32_max_q8_24 - pll.ui32_phase_acc_q8_24) > ((uint32_t)DEG_TO_Q8_8(300) << SPEED_FRAC_BITS)) {
+        ui32_max_q8_24 = pll.ui32_phase_acc_q8_24;
+    }
+    pll.ui32_phase_acc_max_q8_24 = ui32_max_q8_24;
     
     #ifdef DEBUG_PLL
     // for debug
