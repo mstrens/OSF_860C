@@ -790,7 +790,7 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (!fault_phase_current_peak) && (!fault_idc_fast) && (!fault_comparator)   // a protection interrupt may have stopped the motor just before the error bit is set above
 			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))) { // same errors as the ones that stop the motor
 		ui8_motor_enabled = 1;
-		motor_enable_pwm(); // sets motor_just_starting: ISR0 (motor.c) then resets duty cycle, Hall angle and PLL, and requests the FW reset
+		motor_enable_pwm(); // sets motor_just_starting: ISR0 (motor.c) then resets duty cycle and FW; Hall angle and PLL only if speed is unknown
 		// note: motor_enable_pwm() can force ui8_motor_enabled to 0 again because it checks that an error managed in an ISR did not occured (race control) 
 	}
 

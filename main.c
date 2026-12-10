@@ -295,7 +295,8 @@ int main(void)
     #define XMC_CCU8_GIDLC_CLOCK_MASK (15U) // start the 4 slice simultanously
 	XMC_CCU8_EnableMultipleClocks(ccu8_0_HW , XMC_CCU8_GIDLC_CLOCK_MASK);
 
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk); // I had to use the High instead of LOw
+    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk); // High trigger the start of all 4 CCU8 timers in a synchronised way
+    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);  // Low rearm the trigger so that next HIGH will trigger again (done in motor.c in motor_enable_pwm())
     // Clear idle bit slice 0,1,2,3 for CCU80 Kernel  // MASK = 1111 =the 4 slices
     
 

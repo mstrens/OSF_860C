@@ -1280,7 +1280,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     uint16_t ui16_p2;
     do {
         ui16_p2 = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
-        if ((ui16_p2 < ui16_p1) && (ui16_p2 >= 150U) && (ui16_p2 <= 400U)) {
+        if ((ui16_p2 < ui16_p1) && (ui16_p2 >= 100U) && (ui16_p2 <= 250U)) {
             break;
         }
         ui16_p1 = ui16_p2;
