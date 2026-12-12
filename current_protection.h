@@ -60,7 +60,7 @@
  *        Display multiply the received value by 14/10
  *        The adapted value is displayed as "FOC" on the screen "Terminal"
  *        Note : due to 2 rounding, about 28 % of values are +/-1 unit off after the round-trip. 
- *  - "coaster brake threshold" (for monitoring in "motor current") : can take a value 5...40.
+ *  - "coaster brake ADC" (for monitoring in "motor current") : can take a value 5...40.
  *        Display send the value in frame configuration in buffer[81]
  *        The controller store it in mon_id_for_motor_current
  *        When controller send a periodic frame to the display, it retrieves the data related to mon_id_for_motor_current
@@ -94,7 +94,7 @@
 * MON_IDC_MAX:            23   % (3)   max    Batt. current          ui32_adc_battery_current_15b       Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
 * MON_ERROR_FLAGS:        24  binary(4)latch  See note 1
 * MON_ERROR_CODE:         25  code(5)  latch  see CPROT_FATAL_... and CPROT_SOFT_... below
-*                      Others :  (5)          For debugging          ui8_mon_default_foc or ui8_mon_default_motor_current
+*                      Others :  (5)          For debugging          ui8_mon_default_foc or ui8_mon_default_motor_current (free for live debugging)
 *
 *   Angles: all in 1/10 of degrees rounded to the nearest. Apply for psi, lead and correction. 255 = no sample since the reset (min/max of the correction and of psi only).
 *        The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
@@ -135,7 +135,7 @@
 | (5)  |      always         |error code        |error code(+1 decimal)|          X / 2            |        X          |         (X*10+9)/14       |
 |      |      ex: 126        |     126          |        12.6          |          63               |       126         |           90              |  
 |------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
-
+*/
  
  // ++++++++++++++++++++++++++++             documentation about gear shift (and brake)             ++++++++++++++++++++++++
 /* =====================================================================================================
@@ -196,7 +196,7 @@
  * ===================================================================================================== */
 // First tests: reduce ALL the hardware limits (and the thresholds derived from them) with this percentage (60 = 12.6 A battery, 24 A phase). Normal use: 100.
 #ifndef CPROT_TEST_SCALE_PERCENT
-#define CPROT_TEST_SCALE_PERCENT          60       // FIRST TESTS: 60 %. Set 100 for the normal use.
+#define CPROT_TEST_SCALE_PERCENT          100       // FIRST TESTS: 60 %. Set 100 for the normal use.
 #endif
 
 #define CPROT_HW_BATT_CURRENT_MAX_FULL_X10  210    // 21.0 A (the original firmware limits to 21 or 23 A)

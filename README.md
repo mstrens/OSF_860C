@@ -176,7 +176,11 @@ Notes:
 
 ## 5.3 Others
 * If you use throttle, you have  to set up the limits (min and max) provided by your sensor. In menu "Motor temperature" you have to declare that sensor is used for throttle and you have to fill the min and max values. To know them you have to use menu "Technical" and look at ADC throttle field. Note the min and max values when pressing throttle. For min, it is safe to enter a value that is slightly higher that what you read (to avoid unexpected start of the motor)
-* In 
+
+
+* In previous versions, security overcurrent checks were performed using the minimum of the battery current (defined in battery menu) and of the current based on a power (motor or street mode). Now, overcurrent checks are only performed on values hardcoded in the firmware and are based on the maximum values known for TSDZ8. The values defined in the display for the battery and in motor power and in street mode motor power limit are still used but only for current (= power) regulation and not anymore for security checks. If you get overcurrent issues, it is possible to see the know the reason because detailed codes and the different current measurements can be displayed in the field "motor current" (on main screen) or in FOC (in "technical" screen). For mor info about this, see below the developper section.
+
+* There are 2 types of overcurrent errors:  SOFT and FATAL. Both are displayed on the bottom line of the display as "overcurrent" but while FATAL are permanent and require a power off/on to reset, the SOFT errors reduce automacally the assisatnce for 2 seconds and does not require a power off/on. When a soft error resume, it is still possible to look at the reason because the code and the max current values remains and can be retreived on the display (see developper section)
 
 # IMPORTANT NOTES
 * Installing this firmware will void your warranty of the TSDZ8 mid drive.
@@ -234,9 +238,12 @@ Note : it is also possible to flash the code directly from VS Code at the same t
 Note: if you compile the firmware yourself, the generated hex file to upload is named "mtb-example-xmc-gpio-toggle.hex" and is present in
 folder "test_gpio_in/build/tsdz8_for_GPIO_TEST/Debug" or in "test_gpio_in/build/last_config" (depending if you use the menu Run/start debugging or the menu Terminal/Run build task)
 
-Note : to monitor some issues, it is possible to get some data on the display. On top of the usual data (speed, power, current, ...You can select up to 2 data from the list below. It requires to put, in the display, their Id in field torque angle adj and/or coaster brake threshold (see section 5.2)
 
-Here the list of field that can be transmitted
+# Data monitoring
+
+To analyse potential/real issues, it is possible to get some data on the display. On top of the usual data (speed, power, current, ...) you can select up to 2 data from the list below. It requires to put, in the display, their Id (5...25) in field torque angle adj and/or coaster brake ADC (see section 5.2)
+
+Here the list of field that can be transmitted 
 
 
 | Field | Id | Unit | Type | Field meaning |  % based on |
@@ -268,12 +275,13 @@ Here the list of field that can be transmitted
 *   Percentages refer to the FULL nominal values (40 A phase, 21 A battery)
 *   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on +) and during the first PROTECTION_START_DELAY_MS.
 *   The lead correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
-*   To display the error flags (24) use only coaster brake threshold parameter
-*   Using an Id outside the list will display the Id (or Id -1)
+*   To display the error flags (24) use only coaster brake ADC parameter
+*   The meaning of values in MON_ERROR_CODE is documented in file current_protection.h
+*   Using an Id outside the list will display ui8_mon_default_foc or ui8_mon_default_motoer_current (those 2 free fields can be useful for live debugging without using uc scope) 
+*   Reset :  the max/min values and most of the error flags can be reset turning the light ON or OFF (long press on + with 860C display)
 
 
-
-Note 1: Meaning of the bit flags
+Note 1: Meaning of the bit flags in MON_ERRO_FLAGS 
 
 
 | Bit | Test | Meaning |
@@ -284,3 +292,5 @@ Note 1: Meaning of the bit flags
 | 3 | `(fault_Idc_slow) mon_flags \|= 8;` | soft battery |
 | 4 | `if (fault_idc_fast \|\| fault_comparator \|\| (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f \|= 16;` | fatal battery |
 | 5 | `if (fault_phase_current_peak) f \|= 32;` | fatal phase |
+
+This field can be usefull to see if several type of overcurrent occured.

@@ -282,6 +282,18 @@ void SysTick_Handler(void) {
                 ui16_adc_torque_offset_auto = (uint16_t)((ui32_torque_offset_sample_sum + TORQUE_OFFSET_REVERSE_SAMPLES / 2U) /
                         TORQUE_OFFSET_REVERSE_SAMPLES);
                 ui8_torque_offset_auto_ready = 1;
+                // restart from scratch: allows a new calibration if the flag is cleared later
+                ui8_torque_offset_sample_cnt = 0;
+                ui32_torque_offset_sample_sum = 0;
+#define DEBUG_TORQUE_OFFSET_REVERSE (0)     // to debug reverse pedaling
+                #if DEBUG_TORQUE_OFFSET_REVERSE == (1)
+                    if (ui16_adc_torque_offset_auto < 255) {
+                        ui8_mon_default_foc = (uint8_t) ui16_adc_torque_offset_auto;
+                    } else{
+                        ui8_mon_default_foc = 255;
+                    }
+                #endif                
+                
             }
         }
     }
@@ -375,14 +387,14 @@ _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_
 
 // Field weakening via lead angle extension (controlled by display FW toggle)
 // All the field weakening (FW) logic is in update_field_weakening() below. ebike_app.c only gives the permission (ui8_field_weakening_enabled).
-#define FW_LEAD_MAX_DEGREE      0      // max FW offset in degrees (safety only: the real limit is the Id limit below); 0 = FW disabled (to test the lead correction alone) ; 6 is a first value to test the FW. Can also be changed at run time with ui16_fw_lead_max_q8_8 (1092 = 6 degrees)
+#define FW_LEAD_MAX_DEGREE      6      // max FW offset in degrees (safety only: the real limit is the Id limit below); 0 = FW disabled (to test the lead correction alone) ; 6 is a first value to test the FW. Can also be changed at run time with ui16_fw_lead_max_q8_8 (1092 = 6 degrees)
 #define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick (10 deg/s) when the FW increases or decreases because of the duty
 #define FW_LEAD_STEP_FAST_DEGREE 0.15  // ramp down rate per tick (30 deg/s) when the permission is lost (never in one step)
 #define FW_ID_MAX_COUNTS        200    // max reactive current in FW (counts of 12 bits ADC, about 0.04 A each at the phase shunt, so about 8 A): to be tuned with ucProbe (ui16_fw_id_max_15b)
 #define FW_ID_FILTER_SHIFT      3      // IIR on Id for this limit: tau = 5 ms x 2^3 = 40 ms
 #define FW_ERPS_PER_VOLT        4.4f   // FW only above this speed (erps per volt of battery) so that a saturated duty at low speed (current or torque limit) does not start the FW
 #define FW_RESUME_TICKS         20     // the lead correction restarts only 100 ms after the end of the FW (Id is still settling)
-#define LEAD_TOTAL_MAX_DEGREE   45     // absolute max total lead angle
+#define LEAD_TOTAL_MAX_DEGREE   35     // absolute max total lead angle
 
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
 #define FW_LEAD_STEP_Q8_8   ((int32_t)(FW_LEAD_STEP_DEGREE * (65536.0f / 360.0f) + 0.5f))
@@ -553,7 +565,7 @@ static int32_t sf_atan_deg_x10(uint32_t num, uint32_t den)
 // Group of variables in ucProbe: all names start with sf_
 // ---------------------------------------------------
 
-#define DEBUG_SLOW_FILTERS (1)
+#define DEBUG_SLOW_FILTERS (0)
 #if (DEBUG_SLOW_FILTERS == (1))
 
 extern volatile uint32_t ui32_Imag2_filt;                       // motor.c
@@ -1001,7 +1013,7 @@ uint8_t get_monitor_value_for_foc(uint8_t id) {
     return (uint8_t)((x + 9u) / 14u);
 }
 
-// Field 2 -> buffer[20] ("Motor current" on 860C, selected via coaster brake threshold)
+// Field 2 -> buffer[20] ("Motor current" on 860C, selected via coaster brake ADC)
 uint8_t get_monitor_value_for_motor_current(uint8_t id) {
     uint8_t no_corr = (mon_corr_max == -MON_NONE);
     uint8_t no_psi  = (mon_psi_max_x10 == -MON_NONE);
@@ -1037,7 +1049,7 @@ uint8_t get_monitor_value_for_motor_current(uint8_t id) {
         case MON_ERROR_FLAGS:       return mon_get_error_flags() / 2u;
         case MON_ERROR_CODE:        return ui8_current_protection_code / 2u;
 
-        default:                    return ui8_mon_default_foc / 2u;
+        default:                    return ui8_mon_default_motor_current / 2u;
     }
 
     // Common return for Note (1) and Note (2) angles: X / 2, or 255 if out of range

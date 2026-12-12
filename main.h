@@ -25,7 +25,7 @@
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "0.3.5"      // 
+#define FIRMWARE_VERSION "0.3.6"      // 
 //#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)
 //#define SUB_CONFIGURATOR_VERSION 1    // is not used (just for reference)
 
@@ -46,7 +46,7 @@
 //      when current is not reached, motor runs at max speed (for this duty cycle)
 //      the only way to stop it is using the brake.
 // to restore : to NORMAL_RUNNING_MODE
-#define DEFAULT_TEST_MODE_FLAG        TESTING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
+#define DEFAULT_TEST_MODE_FLAG        NORMAL_RUNNING_MODE              //  TESTING_MODE  or NORMAL_RUNNING_MODE
 
 // parameters that can be adapted when in testing mode
 #define DEFAULT_BATTERY_CURRENT_TARGET_TESTING_A   0 // in Amp ; value set for safety when testing; 0 avoid taht motor run immediately, can be changed in uc_probe with ui8_battery_current_target_testing

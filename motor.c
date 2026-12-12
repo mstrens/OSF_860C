@@ -852,7 +852,7 @@ volatile uint32_t debug_angle_2_fronts = 0;
 __RAM_FUNC void CCU80_0_IRQHandler(void)
 {
     // to debug
-    #define DEBUG_IRQO_TIME (1) // 1 = calculate the time spent in irq0
+    #define DEBUG_IRQO_TIME (0) // 1 = calculate the time spent in irq0
 
     static uint16_t ui16_prev_hall_ticks = 0;
     static uint8_t ui8_prev_hall_pattern = 0;
@@ -1072,8 +1072,8 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 } // end of CCU80_0_IRQHandler
 
 // ************* irq handler ******************************
-#define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
-#define DEBUG_PHASE_CURRENTS (1) // 1 = update debug_Iu/Iv/Iw/Iuvw and the noise of Id/Iq (costs a few usec in irq1); set to 0 in normal use
+#define DEBUG_IRQ1_TIME (0) // 1 = calculate time spent in irq1
+#define DEBUG_PHASE_CURRENTS (0) // 1 = update debug_Iu/Iv/Iw/Iuvw and the noise of Id/Iq (costs a few usec in irq1); set to 0 in normal use
 
 // for debug
 volatile uint32_t dbg_g0_q0r0_live; // for debug only
