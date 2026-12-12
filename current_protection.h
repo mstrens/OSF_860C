@@ -1,6 +1,6 @@
 
 /*
- * current_protection.h
+ *+++++++++++++++++++++++++         current_protection.h          +++++++++++++++++++++++
  *
  * All the limits and settings that concern the currents.
  * Values below are given for CPROT_TEST_SCALE_PERCENT = 100 (update them if it changes).
@@ -13,14 +13,14 @@
  * | regulation | phase   | ui32_Imag2_reg                   | > ui32_imag2_regul_max = CURRENT_REG2 (1000^2, 40 A) | none        |   ISR1  | systick 1 kHz| -   |  1   |
  * | regulation | battery | ui8_adc_battery_current_filtered | > ui8_controller_adc_battery_current_target(21A var.)| none        |   ISR1  | systick 1 kHz| -   |  2   |
  * +------------+---------+----------------------------------+------------------------------------------------------+-------------+---------+--------------+-----+------|
- * | soft       | phase   | ui32_Imag2_filt                  | > CURRENT_RMS_WARN2 (1300^2, 52 A)                   | > 100 ms    |   ISR1  | systick 1 kHz| 11  |  3   | 
- * | soft       | battery | ui8_adc_battery_current_filtered | x 32 > ui16_idc_slow_warn_15b (max 150 st., 24 A)    | > 100 ms    |   ISR1  | systick 1 kHz| 15  |  4   | 
+ * | soft       | phase   | ui32_Imag2_filt                  | > CURRENT_RMS_WARN2 (1300^2, 52 A)                   | > 100 ms    |   ISR1  | systick 1 kHz| 112 |  3   | 
+ * | soft       | battery | ui8_adc_battery_current_filtered | x 32 > ui16_idc_slow_warn_15b (max 150 st., 24 A)    | > 100 ms    |   ISR1  | systick 1 kHz| 126 |  4   | 
  * +------------+---------+----------------------------------+------------------------------------------------------+-------------+---------+--------------+-----+------|
- * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_TRIP2 (1600^2, 64 A)                  | counter = 3 |   ISR1  |ISR1  ~19 kHz | 1   |  6   | 
- * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_CRITICAL2 (1850^2, 74 A)              | none        |   ISR1  |ISR1  ~19 kHz | 2   |  7   | 
- * | fatal      | battery | ui8_adc_battery_current_filtered | > ui8_adc_battery_overcurrent (max 183 st., 29.3 A)  | >= 8 x 25 ms|   ISR1  |ebike 40 Hz   | 5   |  5   | 
- * | fatal      | battery | ui32_adc_battery_current_15b     | > IDC_FAST_TRIP (10400, 52 A)                        | none        |   ISR1  |ISR1  ~19 kHz | 7   |  7   | 
- * | fatal      | battery | VADC conversion result           | > CPROT_COMPARATOR_COUNTS (1625, 65 A)               | none        | ISR VADC| event        | 8   |  8   | 
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_TRIP2 (1600^2, 64 A)                  | counter = 3 |   ISR1  |ISR1  ~19 kHz | 14  |  6   | 
+ * | fatal      | phase   | ui32_Imag2                       | > CURRENT_PEAK_CRITICAL2 (1850^2, 74 A)              | none        |   ISR1  |ISR1  ~19 kHz | 28  |  7   | 
+ * | fatal      | battery | ui8_adc_battery_current_filtered | > ui8_adc_battery_overcurrent (max 183 st., 29.3 A)  | >= 8 x 25 ms|   ISR1  |ebike 40 Hz   | 42  |  5   | 
+ * | fatal      | battery | ui32_adc_battery_current_15b     | > IDC_FAST_TRIP (10400, 52 A)                        | none        |   ISR1  |ISR1  ~19 kHz | 56  |  7   | 
+ * | fatal      | battery | VADC conversion result           | > CPROT_COMPARATOR_COUNTS (1625, 65 A)               | none        | ISR VADC| event        | 70  |  8   | 
  * +------------+---------+----------------------------------+------------------------------------------------------+-------------+---------+--------------+-----+------|
  *
  * Notes
@@ -44,63 +44,100 @@
  * Values below are given for CPROT_TEST_SCALE_PERCENT = 60 (update them if it changes).
  * 21-> ; 24->14.6  ; 29.3->17.4  ; 40->24 ; 52->31.2 ; 64->38.4   ; 65->39   ; 74->44.4
  
- 
- * for monitoring/debuging, it is possible to select on the display 2 fields to monitor.
- * It has to be specified on the display in field named adc_pedal_torque_angle_adj and coaster brake threshold.
- * Range is restricted by the display : Coaster brake threshold must be >=5 and adc_pedal_torque_angle_adj in range 0...40
- * So possible codes are range 5 up to 40.
- * Still take care that for adc_pedal_torque_angle_adj the value is transmitted to the controller is not the value on the display.
- *   It is the value array at the index selected by the user:
- *     ui8_adc_pedal_torque_angle_adj_array[41] =
+
+ *+++++++++++++++++++++++++++++++++++     monitoring on display of controller data +++++++++++++++++++++++++++
+ *
+ * For monitoring/debugging, 2 parameters can be filled on the display (in "Torque" menu) to get some data from controleur on the display:
+ *  - "torque angle adj" (for monitoring in "FOC") : can take a value 0...40.
+ *        Before sending to the controller, this values is converted by an array ui8_adc_pedal_torque_angle_adj_array[41] =
  *        {160, 138, 120, 107, 96, 88, 80, 74, 70, 66, 63, 59, 56, 52, 50, 47, 44, 42, 39, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16 };
- *           0,   1    2    3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  28  29  30  31  32  33  34  35  36  37  38  39  40
- *    The controller retrieve the original index to select the field to be transmitted.
+ *  so index=0,   1    2    3   4   5   6   7   8   9  10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25  26  27  28  29  30  31  32  33  34  35  36  37  38  39  40
+ *        Display send the value from the array in frame configuration in buffer[52]
+ *        The controller retrieves the original index and store it in mon_id_for_foc
+ *        When controller send a periodic frame to the display, it retrieves the data related to mon_id_for_foc
+ *        It converts the data value in one byte and apply a ratio *10 / 14 to take care of the conversion done later on in the display
+ *        The converted value is sent in buffer[18]
+ *        Display multiply the received value by 14/10
+ *        The adapted value is displayed as "FOC" on the screen "Terminal"
+ *        Note : due to 2 rounding, about 28 % of values are +/-1 unit off after the round-trip. 
+ *  - "coaster brake threshold" (for monitoring in "motor current") : can take a value 5...40.
+ *        Display send the value in frame configuration in buffer[81]
+ *        The controller store it in mon_id_for_motor_current
+ *        When controller send a periodic frame to the display, it retrieves the data related to mon_id_for_motor_current
+ *        It converts the data value in one byte taking care of the conversion done later on in the display
+ *        The converted value is sent in buffer[20]
+ *        Display multiply the received value by 2 and consider that it contains 1 digits
+ *        Display applies filters on the value and so it can take about 2 s to settle.
+ *        Converted value is displayed as "motor current" on the screen with one decimal (so 50 in buffer becoms 10,0)
+
+ 
  * Here the list of field that can be transmitted
 * Id of the field              unit   Type    Field meaning          Field name (currr.prot.)             % based on 
-* MON_LEAD_BASE:          5    100+°  actual  Lead base              
-* MON_LEAD_CORR:          6    100+°  actual  Lead correction
-* MON_LEAD_FW:            7    100+°  actual  Lead FW
-* MON_LEAD_TOTAL:         8    100+°  actual  Lead total
-* MON_LEAD_BASE_MAX:      9    100+°   max    Lead base
-* MON_LEAD_CORR_MIN:      10   100+°   min    Lead correction
-* MON_LEAD_CORR_MAX:      11   100+°   max    Lead correction
-* MON_LEAD_CORR_ABS_MAX:  12   100+° abs max  Lead correction
-* MON_LEAD_FW_MAX:        13   100+°   max    Lead FW
-* MON_LEAD_TOTAL_MAX:     14   100+°   max    Lead total
-* MON_PSI_MIN:            15   100+°   min    Current unprod./ prod 
-* MON_PSI_MAX:            16   100+°   max    Current unprod./ prod
-* MON_PSI_ABS_MAX:        17   100+° abs max  Current unprod./ prod
-* MON_DUTY_MAX:           18    %      max    Pwm duty               ui16_g_duty_cycle                  100 (= 100 %, i.e. 65536)
-* MON_IMAG2_REG_MAX:      19    %      max    Phase curr. regulation ui32_Imag2_reg                     Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
-* MON_IMAG2_FILT_MAX:     20    %      max    Phase current filt.    ui32_Imag2_filt                    Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
-* MON_IMAG2_MAX:          21    %      max    Phase current          ui32_Imag2                         Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
-* MON_IDC_FILT_MAX:       22    %      max    Batt. current filt.    ui8_adc_battery_current_filtered   Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
-* MON_IDC_MAX:            23    %      max    Batt. current          ui32_adc_battery_current_15b       Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
-* MON_ERROR_FLAGS:        24 binary  latch    See note 1
-* MON_ERROR_CODE:         25 code    latch    see CPROT_FATAL_... and CPROT_SOFT_... below
-
-* Angles: all in degrees rounded to the nearest, with an offset of 100 (100 = 0 degree; psi, lead and correction). 255 = no sample since the reset (min/max of the correction and of psi only).
-*   Percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT: with a scale of 60 %, the regulation limit is at 60 %.
-*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (short press on M) and during the first PROTECTION_START_DELAY_MS.
-*   The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
-*   The display filters the value (about 2 s to settle)
-*   Field 1 (tx_buffer[20], selected with the torque angle adj. of the display) is sent as it is: exact.
-*   Field 2 (tx_buffer[18], selected with the coaster brake threshold) goes through x10/14 in OSF and x14/10 in the display: 28 % of the values (about 1 in 4) are 1 unit off, whatever the rounding.
-*         So for the error flags (24) use always field 1; to avoid wrong interpretation, a dummy value 254 is sent in field 2 
-*         For the error code (25), the codes have been choosen to avoid this issue.
-*   26..40 return their own number: use them to check what the display does.
-* Note 1: Meaning of the bit flags (bits 2, 3 are latched in systick_security_checks; the others are derived when the frame is built)
+* MON_LEAD_BASE:          5    ° (1)  actual  Lead base              
+* MON_LEAD_CORR:          6    ° (2)  actual  Lead correction
+* MON_LEAD_FW:            7    ° (1)  actual  Lead FW
+* MON_LEAD_TOTAL:         8    ° (1)  actual  Lead total
+* MON_LEAD_BASE_MAX:      9    ° (1)   max    Lead base
+* MON_LEAD_CORR_MIN:      10   ° (2)   min    Lead correction
+* MON_LEAD_CORR_MAX:      11   ° (2)   max    Lead correction
+* MON_LEAD_CORR_ABS_MAX:  12   ° (1) abs max  Lead correction
+* MON_LEAD_FW_MAX:        13   ° (1)   max    Lead FW
+* MON_LEAD_TOTAL_MAX:     14   ° (1)   max    Lead total
+* MON_PSI_MIN:            15   ° (2)   min    Current unprod./ prod 
+* MON_PSI_MAX:            16   ° (2)   max    Current unprod./ prod
+* MON_PSI_ABS_MAX:        17   ° (1) abs max  Current unprod./ prod
+* MON_DUTY_MAX:           18   % (3)   max    Pwm duty               ui16_g_duty_cycle                  100 (= 100 %, i.e. 65536)
+* MON_IMAG2_REG_MAX:      19   % (3)   max    Phase curr. regulation ui32_Imag2_reg                     Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
+* MON_IMAG2_FILT_MAX:     20   % (3)   max    Phase current filt.    ui32_Imag2_filt                    Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
+* MON_IMAG2_MAX:          21   % (3)   max    Phase current          ui32_Imag2                         Nominal phase current (40A) (CPROT_HW_PHASE_NOMINAL_FULL_X10)
+* MON_IDC_FILT_MAX:       22   % (3)   max    Batt. current filt.    ui8_adc_battery_current_filtered   Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
+* MON_IDC_MAX:            23   % (3)   max    Batt. current          ui32_adc_battery_current_15b       Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
+* MON_ERROR_FLAGS:        24  binary(4)latch  See note 1
+* MON_ERROR_CODE:         25  code(5)  latch  see CPROT_FATAL_... and CPROT_SOFT_... below
+*                      Others :  (5)          For debugging          ui8_mon_default_foc or ui8_mon_default_motor_current
+*
+*   Angles: all in 1/10 of degrees rounded to the nearest. Apply for psi, lead and correction. 255 = no sample since the reset (min/max of the correction and of psi only).
+*        The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
+*   Percentages : refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT: with a scale of 60 %, the regulation limit is at 60 %.
+*        Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on +) and during the first PROTECTION_START_DELAY_MS.
+*   Note 1: Meaning of the bit flags (bits 3, 4 are latched in systick_security_checks; the others are derived when the frame is built)
 * Bit  Test                                                                                          Meaning
-* 0    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 1;                                         regulation phase
-* 1    if ((uint32_t) mon_idc_filt_max * 160u > 100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) f |= 2;   filtered battery current above the nominal 21 A (never set while CPROT_TEST_SCALE_PERCENT < 100)
-* 2    (fault_current_rms) mon_flags |= 4;                                                           soft phase
-* 3    (fault_Idc_slow) mon_flags |= 8;                                                              soft battery
-* 4    if (fault_idc_fast || fault_comparator
-*             || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 16;             fatal battery
-* 5    if (fault_phase_current_peak) f |= 32;                                                        fatal phase
+* 1    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 2;                                         regulation phase
+* 2    if ((uint32_t) mon_idc_filt_max * 160u > 100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) f |= 4;   filtered battery current above the nominal 21 A (never set while CPROT_TEST_SCALE_PERCENT < 100)
+* 3    (fault_current_rms) mon_flags |= 8;                                                           soft phase
+* 4    (fault_Idc_slow) mon_flags |= 16;                                                              soft battery
+* 5    if (fault_idc_fast || fault_comparator
+*             || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 32;             fatal battery
+* 6    if (fault_phase_current_peak) f |= 64;                                                        fatal phase
  */
+/*
+*          Next table shows how controller monitored data appear on 860c screen and how they are transmitted  
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| Note |     When            |      X is        |  in motor current    |      in buffer[20]        |        in foc     |       in buffer[18]       |
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| (1)  |   >=0° and <=50.0°  | degree * 10      | degree(+1 decimal)   |        X / 2              |        degree     |        (X+9)/14           |
+|      |   < 0° or > 50.0°   |     255          |      51.0            |          255              |        254        |          182              |
+|      |     ex : 12.3°      |     123          |      12.2            |          123/2=61         |         12        |            9              |
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| (2)  |   0.0..+9.9 deg     | degree * 10      | degree(+1 decimal)   |        X / 2              |  degree (0...9)   |         (X+9)/14          |
+|      |   0.1..-9.9 deg     | 100+abs(deg.*10) | 10.1...19.9 (=10+abs)|        X / 2              |10+abs (so 10...19)|         (X+9)/14          |                           |
+|      | <= -10.0 or >= +10.0|     255          |        51.0          |         255               |      254          |           182             |
+|      |     ex 5.2          |      52          |         5.2          |    52/2= 26               |       5           |             4             |
+|      |     ex -5.2         |     152          |        15.2          |   152/2= 76               |      15           |            11             |
+|      |     ex -20 or 30    |     255          |        51.0          |         255               |      254          |           182             |
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| (3)  |      always         |    %             |1/10 of % (+1 decimal)|         X / 2             |       %           |        (X*10+9)/14        |
+|      |     ex: 100%        |   100            |        10.0          |         50                |      100          |            72             |  
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| (4)  |      always         |   flags          | flag (+1 decimal)    |          X / 2            |    always 254     | always (255*10+9)/14    |
+|      |      ex: 64         |     64           |        6.4           |          32               |                   |        always 182         |                   |  
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
+| (5)  |      always         |error code        |error code(+1 decimal)|          X / 2            |        X          |         (X*10+9)/14       |
+|      |      ex: 126        |     126          |        12.6          |          63               |       126         |           90              |  
+|------|---------------------|------------------|----------------------|---------------------------|-------------------|---------------------------|
 
- // documentation about gear shift (and brake)
+ 
+ // ++++++++++++++++++++++++++++             documentation about gear shift (and brake)             ++++++++++++++++++++++++
 /* =====================================================================================================
  * 
  * +---------------------------+-------------------+-------------------------------------------------------+
@@ -276,19 +313,19 @@ static inline uint16_t cprot_batt_reg_steps(uint16_t cfg_steps, uint8_t power_di
 
  #define CPROT_NONE  0                      
 // fatal: PWM stopped until the power is switched off
-#define CPROT_FATAL_COMPARATOR            8       // VADC comparator (motor.c)
-#define CPROT_FATAL_PHASE_PEAK            1       // persistent peak of the phase current, above CURRENT_PEAK_TRIP2 (motor.c, ISR1)  
-#define CPROT_FATAL_IDC_FAST              7       // instantaneous battery current (motor.c, ISR1)
-#define CPROT_FATAL_BATT_OVERCURRENT      5       // filtered battery current (ebike_app.c)
-#define CPROT_FATAL_PHASE_CRITICAL        2       // one sample of the phase current above CURRENT_PEAK_CRITICAL2 (motor.c, ISR1)
-//                                        4, 9, 10       // reserved for a future fatal code
-#define CPROT_FATAL_LAST                  10       // codes 1..10 are fatal (a soft code never replaces them)
+#define CPROT_FATAL_PHASE_PEAK            14      // persistent peak of the phase current, above CURRENT_PEAK_TRIP2 (motor.c, ISR1)  
+#define CPROT_FATAL_PHASE_CRITICAL        28       // one sample of the phase current above CURRENT_PEAK_CRITICAL2 (motor.c, ISR1)
+#define CPROT_FATAL_BATT_OVERCURRENT      42      // filtered battery current (ebike_app.c)
+#define CPROT_FATAL_IDC_FAST              56      // instantaneous battery current (motor.c, ISR1)
+#define CPROT_FATAL_COMPARATOR            70       // VADC comparator (motor.c)
+//                                        84, 98  // reserved for future fatal codes (multiples of 14 < 100)                             
+#define CPROT_FATAL_LAST                  98       // codes 1..10 are fatal (a soft code never replaces them)
 // soft: duty limited, recovers by itself
-#define CPROT_SOFT_PHASE_RMS             11       // filtered |I| of the phase (systick.c)
-#define CPROT_SOFT_IDC_SLOW              15       // battery current (systick.c)
-#define CPROT_SOFT_REG_FAIL              16       // optional: battery current far above the regulation current
-//                                        12, 14, 18, 19 // free
-// !!!!!! do not use other code because field sent in tx_buffer[20] is converted twice (in OSF and in display) and may be corrupted by -1
+#define CPROT_SOFT_PHASE_RMS             112       // filtered |I| of the phase (systick.c)
+#define CPROT_SOFT_IDC_SLOW              126       // battery current (systick.c)
+#define CPROT_SOFT_REG_FAIL              140       // optional: battery current far above the regulation current
+//                                        154, 168, 182, 196, 210, 224, 238, 252 // free (multiples of 14)                                      
+// !!!!!! use only code multiple of 14 because field sent in tx_buffer[20] is converted twice (*10/14 - in OSF and in display) and may be corrupted
 
 extern volatile uint8_t ui8_current_protection_code;   // latched code, 0 = none (defined in ebike_app.c, sent to the display)
 extern volatile bool fault_comparator;                  // set by the VADC comparator interrupt (motor.c), never cleared (fatal)

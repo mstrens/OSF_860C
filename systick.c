@@ -813,13 +813,13 @@ extern volatile int32_t debug_id, debug_iq;
 //  - systick 1 kHz        : the values that are updated or compared at 1 kHz (Imag2_reg, Imag2_filt, filtered battery current, duty)
 //  - update_lead_angle 200 Hz : only what is computed at 200 Hz (lead angles, psi)
 //  - systick_security_checks  : the 2 soft flags (only when the protection is active)
-//  - get_monitor_value()  : the other flags are derived from the maxima and from the fatal flags (nothing to do in systick)
+//  - get_monitor_value_for_motor_current())  : the other flags are derived from the maxima and from the fatal flags (nothing to do in systick)
 // Angles are kept in the internal units: lead = 360/65536 degree; psi = 0.1 degree.
  
 #define MON_PSI_IQ_MIN_15B  400          // psi is recorded only above about 2 A of Iq (50 counts x 8)
 #define MON_NONE            9999          // "no sample yet" (above any possible min and max)
-#define MON_FLAG_SOFT_PHASE 4            // bit 2 (set in systick_security_checks)
-#define MON_FLAG_SOFT_BATT  8            // bit 3 (set in systick_security_checks)
+#define MON_FLAG_SOFT_PHASE 8            // bit 3 (set in systick_security_checks)
+#define MON_FLAG_SOFT_BATT  16            // bit 4 (set in systick_security_checks)
 // the percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT
 extern volatile uint32_t ui32_Imag2_filt, ui32_Imag2_reg, ui32_Imag2_max, ui32_mon_idc_max_15b; // motor.c
 volatile uint8_t ui8_mon_reset_request = 0;
@@ -889,28 +889,38 @@ static void mon_update_1khz(void)   // 1 kHz - Optimisé Cortex-M0
     if (u16_duty > mon_duty_max)       mon_duty_max = u16_duty;
 }
 
-// ---- conversions (only used when the frame is built, in the main loop) ----
-static uint8_t mon_sat(int32_t v) { 
-    return (v < 0) ? 0 : ((v > 255) ? 255 : (uint8_t)v); 
-}
 
 static int32_t mon_abs_max(int32_t mn, int32_t mx) { return (-mn > mx) ? -mn : mx; }
 
-// Convertit Q8.8 (65536 = 360°) en degrés entiers arrondis au plus proche + offset 100
-static uint8_t mon_q8_8_to_deg_offset100(int32_t val_q8_8) {
-    int32_t deg = (val_q8_8 * 45 + ((val_q8_8 >= 0) ? 4096 : -4096)) / 8192;   // 360/65536 = 45/8192 ; "/" (not ">>") so that negative values are also rounded to the nearest
-    return mon_sat(100 + deg);
+// Q8.8 (65536 = 360°) -> 0.1 degree rounded to nearest (3600 / 65536 = 225 / 4096)
+static int32_t mon_q8_8_to_deg_x10(int32_t val_q8_8) {
+    return (val_q8_8 * 225 + ((val_q8_8 >= 0) ? 2048 : -2048)) / 4096;
 }
 
-// Convertit 0.1° en degrés entiers arrondis au plus proche + offset 100
-static uint8_t mon_degx10_to_deg_offset100(int32_t val_x10) {
-    int32_t deg = (val_x10 + ((val_x10 >= 0) ? 5 : -5)) / 10;
-    return mon_sat(100 + deg);
+#define MON_X_OUT_OF_RANGE  0xFFFFu
+
+// Note (1): positive angles 0.0..50.0 deg -> X = degree * 10 (0..500), else MON_X_OUT_OF_RANGE
+static uint16_t mon_x_pos_angle(int32_t deg_x10) {
+    if ((deg_x10 < 0) || (deg_x10 > 500)) return MON_X_OUT_OF_RANGE;
+    return (uint16_t)deg_x10;
 }
 
+// Note (2): signed angles -9.9..+9.9 deg -> X = deg*10 (0..99) or 100+abs(deg*10) (101..199), else MON_X_OUT_OF_RANGE
+static uint16_t mon_x_signed_angle(int32_t deg_x10) {
+    if ((deg_x10 >= 100) || (deg_x10 <= -100)) return MON_X_OUT_OF_RANGE;
+    if (deg_x10 >= 0) return (uint16_t)deg_x10;
+    return (uint16_t)(100 - deg_x10);
+}
+
+// Field 1 (FOC) shows integer degrees: a negative angle that rounds to 0 (-0.1..-0.4) is sent as 0.
+// Otherwise -0.1/-0.2 would be shown as 9 (X = 101/102), like +9.x. From -0.5 on, X >= 105 is always shown as 11 or more.
+static uint16_t mon_x_signed_angle_f1(int32_t deg_x10) {
+    if ((deg_x10 < 0) && (deg_x10 > -5)) deg_x10 = 0;
+    return mon_x_signed_angle(deg_x10);
+}
 
 // CPROT_PHASE_NOMINAL_FULL_COUNTS (1000 counts = 40 A) is defined in current_protection.h
- 
+// Note (3): percentages (saturated at 510 % so X/2 <= 255) 
 // Facteur multiplicatif précalculé en Q16 pour convertir i_counts en % (x 100 * 65536 / counts_nom)
 #define MON_PHASE_PCT_MUL_Q16             ((100UL * 65536UL + (CPROT_PHASE_NOMINAL_FULL_COUNTS / 2UL)) / CPROT_PHASE_NOMINAL_FULL_COUNTS)
 
@@ -918,65 +928,123 @@ static uint8_t mon_degx10_to_deg_offset100(int32_t val_x10) {
 #define MON_IDC_PCT_MUL_Q16               ((5UL * 65536UL + (CPROT_HW_BATT_CURRENT_MAX_FULL_X10 / 2UL)) / CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
 
 // % courant phase arrondi au plus proche (1 seule multiplication + shift)
-static uint8_t mon_phase_pct(uint32_t imag2) {
+static uint16_t mon_x_phase_pct(uint32_t imag2) {
     uint32_t i_counts = sf_isqrt(imag2);
     uint32_t pct = (i_counts * MON_PHASE_PCT_MUL_Q16 + 32768u) >> 16;
-    return mon_sat((int32_t)pct);
+    return (pct > 510u) ? 510u : (uint16_t)pct;
 }
 
 // % courant batterie arrondi au plus proche (1 seule multiplication + shift)
-static uint8_t mon_idc_pct(uint32_t idc15) {
+static uint16_t mon_x_idc_pct(uint32_t idc15) {
     uint32_t pct = (idc15 * MON_IDC_PCT_MUL_Q16 + 32768u) >> 16;
-    return mon_sat((int32_t)pct);
+    return (pct > 510u) ? 510u : (uint16_t)pct;
 }
 
-uint8_t get_monitor_value(uint8_t id) {
+// Note (4): Error flags (bits 1..6)
+static uint8_t mon_get_error_flags(void) {
+    uint8_t f = mon_flags;                                                                  // bits 3 & 4 (8 & 16)
+    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 2;                                   // bit 1: regulation phase
+    if (mon_idc_filt_max > MON_IDC_NOMINAL_STEPS) f |= 4;                                   // bit 2: filtered batt > 21 A
+    if (fault_idc_fast || fault_comparator
+            || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 32;      // bit 5: fatal battery
+    if (fault_phase_current_peak) f |= 64;                                                  // bit 6: fatal phase
+    return f;
+}
+
+// Helper for (X * 10 + 9) / 14 saturated to 182 (182 * 14 / 10 = 254 is the largest value the display can show in a byte)
+static uint8_t mon_scale_10_14(uint16_t x) {
+    uint32_t v = ((uint32_t)x * 10u + 9u) / 14u;
+    return (v > 182u) ? 182u : (uint8_t)v;
+}
+
+// Field 1 -> buffer[18] ("FOC" on 860C, selected via torque angle adj)
+uint8_t get_monitor_value_for_foc(uint8_t id) {
     uint8_t no_corr = (mon_corr_max == -MON_NONE);
-    uint8_t no_psi  = (mon_psi_max_x10 == -MON_NONE); // 255 = pas encore d'échantillon
+    uint8_t no_psi  = (mon_psi_max_x10 == -MON_NONE);
+    uint16_t x;
 
     switch (id) {
-        // --- Angles instantanés (degrés arrondis + 100) ---
-        case MON_LEAD_BASE:         return mon_q8_8_to_deg_offset100((int32_t)ui16_lead_base_total_q8_8);
-        case MON_LEAD_CORR:         return mon_q8_8_to_deg_offset100(lead_corr_q8_8);
-        case MON_LEAD_FW:           return mon_q8_8_to_deg_offset100(fw_lead_offset_q8_8);
-        case MON_LEAD_TOTAL:        return mon_q8_8_to_deg_offset100((int32_t)ui16_lead_total_q8_8);
+        // Note (1): (X + 9) / 14, or 182 if out of range
+        case MON_LEAD_BASE:         x = mon_x_pos_angle(mon_q8_8_to_deg_x10((int32_t)ui16_lead_base_total_q8_8)); break;
+        case MON_LEAD_FW:           x = mon_x_pos_angle(mon_q8_8_to_deg_x10(fw_lead_offset_q8_8)); break;
+        case MON_LEAD_TOTAL:        x = mon_x_pos_angle(mon_q8_8_to_deg_x10((int32_t)ui16_lead_total_q8_8)); break;
+        case MON_LEAD_BASE_MAX:     x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_lead_base_max)); break;
+        case MON_LEAD_FW_MAX:       x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_fw_max)); break;
+        case MON_LEAD_TOTAL_MAX:    x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_lead_total_max)); break;
 
-        // --- Angles Min / Max (degrés arrondis + 100) ---
-        case MON_LEAD_BASE_MAX:     return mon_q8_8_to_deg_offset100(mon_lead_base_max);
-        case MON_LEAD_CORR_MIN:     return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_corr_min);
-        case MON_LEAD_CORR_MAX:     return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_corr_max);
-        case MON_LEAD_CORR_ABS_MAX: return no_corr ? 255 : mon_q8_8_to_deg_offset100(mon_abs_max(mon_corr_min, mon_corr_max));
-        case MON_LEAD_FW_MAX:       return mon_q8_8_to_deg_offset100(mon_fw_max);
-        case MON_LEAD_TOTAL_MAX:    return mon_q8_8_to_deg_offset100(mon_lead_total_max);
+        // Note (2): (X + 9) / 14, or 182 if out of range / no sample
+        case MON_LEAD_CORR:         x = mon_x_signed_angle_f1(mon_q8_8_to_deg_x10(lead_corr_q8_8)); break;
+        case MON_LEAD_CORR_MIN:     x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_signed_angle_f1(mon_q8_8_to_deg_x10(mon_corr_min)); break;
+        case MON_LEAD_CORR_MAX:     x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_signed_angle_f1(mon_q8_8_to_deg_x10(mon_corr_max)); break;
+        case MON_LEAD_CORR_ABS_MAX: x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_abs_max(mon_corr_min, mon_corr_max))); break;
+        case MON_PSI_MIN:           x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_signed_angle_f1(mon_psi_min_x10); break;
+        case MON_PSI_MAX:           x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_signed_angle_f1(mon_psi_max_x10); break;
+        case MON_PSI_ABS_MAX:       x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_pos_angle(mon_abs_max(mon_psi_min_x10, mon_psi_max_x10)); break;
 
-        // --- Angle PSI (degrés arrondis + 100) ---
-        case MON_PSI_MIN:           return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_psi_min_x10);
-        case MON_PSI_MAX:           return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_psi_max_x10);
-        case MON_PSI_ABS_MAX:       return no_psi ? 255 : mon_degx10_to_deg_offset100(mon_abs_max(mon_psi_min_x10, mon_psi_max_x10));
+        // Note (3): (X * 10 + 9) / 14
+        case MON_DUTY_MAX:          return mon_scale_10_14((uint16_t)(((uint32_t)mon_duty_max * 100u + 32768u) >> 16));
+        case MON_IMAG2_MAX:         return mon_scale_10_14(mon_x_phase_pct(ui32_Imag2_max));
+        case MON_IMAG2_REG_MAX:     return mon_scale_10_14(mon_x_phase_pct(mon_imag2_reg_max));
+        case MON_IMAG2_FILT_MAX:    return mon_scale_10_14(mon_x_phase_pct(mon_imag2_filt_max));
+        case MON_IDC_MAX:           return mon_scale_10_14(mon_x_idc_pct(ui32_mon_idc_max_15b));
+        case MON_IDC_FILT_MAX:      return mon_scale_10_14(mon_x_idc_pct((uint32_t)mon_idc_filt_max << 5));
 
-        // --- Duty cycle & Courants (% arrondis au plus proche) ---
-        case MON_DUTY_MAX:          return mon_sat(((int32_t)mon_duty_max * 100 + 32768) >> 16); // 65536 = 100%
-        case MON_IMAG2_MAX:         return mon_phase_pct(ui32_Imag2_max);
-        case MON_IMAG2_REG_MAX:     return mon_phase_pct(mon_imag2_reg_max);
-        case MON_IMAG2_FILT_MAX:    return mon_phase_pct(mon_imag2_filt_max);
-        case MON_IDC_MAX:           return mon_idc_pct(ui32_mon_idc_max_15b);
-        case MON_IDC_FILT_MAX:      return mon_idc_pct((uint32_t)mon_idc_filt_max << 5);
+        // Note (4) & (5)
+        case MON_ERROR_FLAGS:       return 182; // always (255 * 10 + 9) / 14 -> displays 254
+        case MON_ERROR_CODE:        return mon_scale_10_14(ui8_current_protection_code);
 
-        // --- Erreurs ---
-        case MON_ERROR_FLAGS: {
-            uint8_t f = mon_flags;                                                                  // bits 2 and 3 (set by systick_security_checks)
-            if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 1;                                   // regulation phase
-            if (mon_idc_filt_max > MON_IDC_NOMINAL_STEPS) f |= 2;                                   // filtered battery current above the nominal (same result as steps x 0.16 A > 21 A)
-            if (fault_idc_fast || fault_comparator
-                    || (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f |= 16;      // fatal battery (latched until power off, not cleared by the reset)
-            if (fault_phase_current_peak) f |= 32;                                                  // fatal phase (idem)
-            return f;
-        }
-        case MON_ERROR_CODE:        return ui8_current_protection_code;
-
-        default:                    return (id <= 40) ? id : 0;   // 26..40 = calibration pages: they return their own number (shows what the display does to the value);
+        default:                    return mon_scale_10_14(ui8_mon_default_foc);
     }
+
+    // Common return for Note (1) and Note (2) angles
+    if (x == MON_X_OUT_OF_RANGE) return 182;
+    return (uint8_t)((x + 9u) / 14u);
 }
+
+// Field 2 -> buffer[20] ("Motor current" on 860C, selected via coaster brake threshold)
+uint8_t get_monitor_value_for_motor_current(uint8_t id) {
+    uint8_t no_corr = (mon_corr_max == -MON_NONE);
+    uint8_t no_psi  = (mon_psi_max_x10 == -MON_NONE);
+    uint16_t x;
+
+    switch (id) {
+        // Note (1)
+        case MON_LEAD_BASE:         x = mon_x_pos_angle(mon_q8_8_to_deg_x10((int32_t)ui16_lead_base_total_q8_8)); break;
+        case MON_LEAD_FW:           x = mon_x_pos_angle(mon_q8_8_to_deg_x10(fw_lead_offset_q8_8)); break;
+        case MON_LEAD_TOTAL:        x = mon_x_pos_angle(mon_q8_8_to_deg_x10((int32_t)ui16_lead_total_q8_8)); break;
+        case MON_LEAD_BASE_MAX:     x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_lead_base_max)); break;
+        case MON_LEAD_FW_MAX:       x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_fw_max)); break;
+        case MON_LEAD_TOTAL_MAX:    x = mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_lead_total_max)); break;
+
+        // Note (2)
+        case MON_LEAD_CORR:         x = mon_x_signed_angle(mon_q8_8_to_deg_x10(lead_corr_q8_8)); break;
+        case MON_LEAD_CORR_MIN:     x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_signed_angle(mon_q8_8_to_deg_x10(mon_corr_min)); break;
+        case MON_LEAD_CORR_MAX:     x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_signed_angle(mon_q8_8_to_deg_x10(mon_corr_max)); break;
+        case MON_LEAD_CORR_ABS_MAX: x = no_corr ? MON_X_OUT_OF_RANGE : mon_x_pos_angle(mon_q8_8_to_deg_x10(mon_abs_max(mon_corr_min, mon_corr_max))); break;
+        case MON_PSI_MIN:           x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_signed_angle(mon_psi_min_x10); break;
+        case MON_PSI_MAX:           x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_signed_angle(mon_psi_max_x10); break;
+        case MON_PSI_ABS_MAX:       x = no_psi  ? MON_X_OUT_OF_RANGE : mon_x_pos_angle(mon_abs_max(mon_psi_min_x10, mon_psi_max_x10)); break;
+
+        // Note (3): X / 2 (integer division as in your table, e.g., 123/2 = 61)
+        case MON_DUTY_MAX:          return (uint8_t)(((uint32_t)mon_duty_max * 50u + 32768u) >> 16); // best rounding
+        case MON_IMAG2_MAX:         return (uint8_t)(mon_x_phase_pct(ui32_Imag2_max) / 2u);
+        case MON_IMAG2_REG_MAX:     return (uint8_t)(mon_x_phase_pct(mon_imag2_reg_max) / 2u);
+        case MON_IMAG2_FILT_MAX:    return (uint8_t)(mon_x_phase_pct(mon_imag2_filt_max) / 2u);
+        case MON_IDC_MAX:           return (uint8_t)(mon_x_idc_pct(ui32_mon_idc_max_15b) / 2u);
+        case MON_IDC_FILT_MAX:      return (uint8_t)(mon_x_idc_pct((uint32_t)mon_idc_filt_max << 5) / 2u);
+
+        // Note (4) & (5): X / 2
+        case MON_ERROR_FLAGS:       return mon_get_error_flags() / 2u;
+        case MON_ERROR_CODE:        return ui8_current_protection_code / 2u;
+
+        default:                    return ui8_mon_default_foc / 2u;
+    }
+
+    // Common return for Note (1) and Note (2) angles: X / 2, or 255 if out of range
+    if (x == MON_X_OUT_OF_RANGE) return 255;
+    return (uint8_t)(x / 2u);
+}
+
 
 
 // ---------------------------------------------------

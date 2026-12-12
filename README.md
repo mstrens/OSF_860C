@@ -266,7 +266,7 @@ Here the list of field that can be transmitted
 
 *   Angles: all in degrees rounded to the nearest, with an offset of 100 (100 = 0 degree; psi, lead and correction). 255 = no sample since the reset (min/max of the correction and of psi only).
 *   Percentages refer to the FULL nominal values (40 A phase, 21 A battery)
-*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (short press on M) and during the first PROTECTION_START_DELAY_MS.
+*   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on +) and during the first PROTECTION_START_DELAY_MS.
 *   The lead correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
 *   To display the error flags (24) use only coaster brake threshold parameter
 *   Using an Id outside the list will display the Id (or Id -1)

@@ -53,6 +53,9 @@ extern uint8_t ui8_m_system_state;
 extern uint8_t ui8_m_motor_init_state ;
 extern uint8_t ui8_m_motor_init_status;
 extern uint8_t ui8_pwm_duty_cycle_max;
+extern uint8_t ui8_mon_default_foc ;             // value displayed in FOC (on technical menu) when mon_id_for_foc is out of range
+extern uint8_t ui8_mon_default_motor_current;   // value displayed in "motor current" (on main screen) when mon_id_for_motor_current is out of range
+
 
 /* // not used in 860C version
 typedef struct  _configuration_variables

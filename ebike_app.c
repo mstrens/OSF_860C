@@ -92,7 +92,7 @@ uint8_t ui8_duty_cycle_target = 0;
 
 // ---------------------------------------------------
 // Current protections reported to the display (see current_protection.h)
-//  - ui8_current_protection_code : last protection that occurred, latched until power off, sent in tx byte 18 instead of the lead angle
+//  - ui8_current_protection_code : last protection that occurred, latched until power off
 //    (the fatal ones are written directly in motor.c and here, the soft ones in systick.c)
 //  - flag ERROR_BATTERY_OVERCURRENT in tx byte 19 : set for the fatal ones (in ui8_m_system_state) and, only while active, for the soft ones
 // ---------------------------------------------------
@@ -354,9 +354,11 @@ uint32_t ui32_current_1_rotation_ma = 0; // average current over 1 electric rota
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
 									   // 14 = correction based on Id 
-// added to select one field that can be monitored on display (when it is the max of a field, it can be reset switching the light on or off - pressing M key )
-uint8_t ui8_field_id1_to_monitor = 0; // based on index in an array. Value in array received in rx_buffer[52] from communication frame = torque angle adj on 860c display
-uint8_t ui8_field_id2_to_monitor = 0; // based Value received in rx_buffer[81] from communication frame = coaster threshold on 860C display
+// added to select one field that can be monitored on display (when it is the max of a field, it can be reset switching the light on or off - pressing long on + key )
+uint8_t ui8_mon_id_for_foc = 0; // based on index in an array. Value in array received in rx_buffer[52] from communication frame = torque angle adj on 860c display
+uint8_t ui8_mon_id_for_motor_current = 0; // based Value received in rx_buffer[81] from communication frame = coaster threshold on 860C display
+uint8_t ui8_mon_default_foc = 0;             // value displayed in FOC (on technical menu) when mon_id_for_foc is out of range
+uint8_t ui8_mon_default_motor_current = 0;   // value displayed in "motor current" (on main screen) when mon_id_for_motor_current is out of range
 
 // system functions
 static void get_battery_voltage(void);
@@ -691,12 +693,16 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		}
 		if (ui8_error_battery_overcurrent_counter >= ui8_delay) {
 			if (!ui8_batt_overcurrent_reported) {
-				ui8_current_protection_code = CPROT_FATAL_BATT_OVERCURRENT; // code for the display, only the first time
+				if ((ui8_current_protection_code == CPROT_NONE) || (ui8_current_protection_code > CPROT_FATAL_LAST))
+    					ui8_current_protection_code = CPROT_FATAL_BATT_OVERCURRENT;// code for the display, only the first time
 				ui8_batt_overcurrent_reported = 1;
 			}
 			ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ; 
 		}
 	}
+
+	
+
 	// added by mstrens to use also checks done in motor.c (in ISR) that are only to protect controller (does not take care of user parameter in congig or 860c setup)
 	// (the code for the display has already been written by the interrupt that set the flag)
 	if (fault_phase_current_peak || fault_idc_fast || fault_comparator) ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ;
@@ -2802,7 +2808,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		ui8_temp = ui8_rx_buffer[5];
 		// lights state
-		if (ui8_lights_state != (ui8_temp & 1)) ui8_mon_reset_request = 1; // road monitor: short press on M resets min/max
+		if (ui8_lights_state != (ui8_temp & 1)) ui8_mon_reset_request = 1; // road monitor: long press on + resets min/max
 		ui8_lights_state = ui8_temp & 1;
 		// walk assist
 		uint8_t ui8_walk_assist = (ui8_temp & 2) >> 1;
@@ -2948,29 +2954,30 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[16] = (uint8_t) (ui16_motor_speed_erps & 0xff);
 		ui8_tx_buffer[17] = (uint8_t) (ui16_motor_speed_erps >> 8);
 		
-		// FOC angle ---- reused to transmit a user selected field (see also tx_buffer[20] for another field)
-		//ui8_tx_buffer[18] = (uint8_t)(ui16_lead_total_q8_8 >> 8);
-		// modified by mstrens to allow to transmit different fields 
-		// selected field is identified in ui8_field_id2_to_monitor.
-		// It is received in rx_buffer[81] in communication frame (= coaster brake threshold on display)
-		// Display allow to select value from 5 up to 40
-		// We have to take care that the display applies a ratio *14/10 on each received value prior to display it
+		// Controller data can be displayed as FOC angle on the display
+		// The type of data to display is selected in "torque angle adj" parameter in "Torque" menu on display (range = 0...40)
+		// Display converts the type of data value using an array and transmits the converted value in configuration frame buffer[52]
+		// Controller retreive the original type of data value 0...40 and store it in ui8_mon_id_for_foc
+		// Now we have to take care that the display applies a ratio *14/10 on each received value prior to display it
 		// So we have to convert the value before sending to get nearly the expected value on the display
-		uint8_t ui8_true_to_send = get_monitor_value(ui8_field_id2_to_monitor) ; // Get value to display
-		if (ui8_field_id2_to_monitor == MON_ERROR_FLAGS){
-			ui8_tx_buffer[18] = 255; // send a dummy value when field is a combination of flags because the displayed value can differ from original value 
-		} else {
-			// Strictement identique à ((val * 10 + 9) / 14) pour tout uint8_t, en 2 cycles CPU
-			// send converted value
-			ui8_tx_buffer[18] = (((uint32_t)ui8_true_to_send * 10 + 9) * 2341) >> 15;
-		}
+		// therefore the displayed value can differ by 1 from the controller value. This does not allow to transmit the error flags data.
+		ui8_tx_buffer[18] = get_monitor_value_for_foc(ui8_mon_id_for_foc); // FOC (already scaled)
+
 		// system state
 		// a soft current protection is shown with the existing overcurrent flag, only while it limits the duty (ui8_m_system_state itself is not changed)
 		ui8_tx_buffer[19] = ui8_m_system_state | (systick_current_limit_active() ? ERROR_BATTERY_OVERCURRENT : 0);
 
-		// send motor_current_x5 -------- Reused to transmit a second selected field (see also tx_buffer[18] for the other)
-		ui8_tx_buffer[20] = get_monitor_value(ui8_field_id1_to_monitor);
+		// Controller data can be displayed as "motor current" on main screen from display
+		// The type of data to display is selected in "coaster brake thresehold" parameter in "Torque" menu on display (range = 5...40)
+		// Display transmits the selected data type value in configuration frame buffer[81]
+		// Controller retreive the type of data value 5...40 and store it in ui8_mon_id_for_motor_current
+		// Now we have to take care that the display applies a ratio *2 on each received value and display 1 decimal (so 50 in buffer becomes 10.0)
+		// So we have to convert the value before sending to get the most meaningfull value on the display
+		// See curent_protection for more détails on conversion and data types
+		// initially it was "motor_current_x5" -------- Reused to transmit a second selected field (see also tx_buffer[18] for the other)
+		ui8_tx_buffer[20] = get_monitor_value_for_motor_current(ui8_mon_id_for_motor_current); // Motor current (already scaled)
 		
+
 		// wheel_speed_sensor_tick_counter
 		ui8_tx_buffer[21] = (uint8_t) (ui32_wheel_speed_sensor_ticks_total & 0xff);
 		ui8_tx_buffer[22] = (uint8_t) ((ui32_wheel_speed_sensor_ticks_total >> 8) & 0xff);
@@ -3092,12 +3099,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		//ui8_adc_pedal_torque_range_adj = ui8_rx_buffer[51]; // original code
 		ui8_pedal_torque_knee_adc_percent = ui8_rx_buffer[51] ; // mstrens reused ui8_adc_pedal_torque_range_adj
 		
-		// Torque ADC angle adjustment : 41 values in an array
-		// to get a value in range 0...40, index in array must be reteived
-		// ui8_adc_pedal_torque_angle_adj = ui8_rx_buffer[52]; // previous code; not used anymore, it could be use to select a field to be sent in phase curent 
-		// reuse ui8_rx_buffer[52] to select one field to monitor (usualy the max of a data that is reset with a light change using a short press on M key)
-		// this select the field to transmit in tx_buffer[20]
-		ui8_field_id1_to_monitor =   get_torque_angle_index(ui8_rx_buffer[52]);
+		// Torque ADC angle adjustment on display side : 41 values in an array
+		// here reused to select a data fiels to transmit in buffer[18] and to display as "FOC" in "terminal" screen
+		// to get a value in range 0...40, index in array must first be retrieved
+		ui8_mon_id_for_foc =   get_torque_angle_index(ui8_rx_buffer[52]);
 		
 		// end of mstrens change
 		
@@ -3157,11 +3162,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		ui8_smooth_start_counter_set_temp = ui8_smooth_start_counter_set;
 		
-		// coast brake threshold
-		//ui8_coaster_brake_torque_threshold = ui8_rx_buffer[81];
-		// modified by mstrens to select the lead angle to display
-		ui8_field_id2_to_monitor = ui8_rx_buffer[81]; // select the field to transmit to the display in tx_buffer[18]
-
+		// coast brake threshold parameter on display (range 5...40).
+		// here reused to select a data fiels to transmit in buffer[20] and to display as "motor current" in main screen
+		ui8_mon_id_for_motor_current = ui8_rx_buffer[81]; 
+		
 		//ui8_m_adc_lights_current_offset = (uint16_t) ui8_rx_buffer[82];
 		// lights configuration
 		ui8_lights_configuration = ui8_rx_buffer[82];
