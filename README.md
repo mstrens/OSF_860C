@@ -269,15 +269,19 @@ Here the list of field that can be transmitted
 | `MON_IDC_MAX` | 23 | % | max | Batt. current |  | Nominal batt. current (21A)  |
 | `MON_ERROR_FLAGS` | 24 | binary | latch | see  file current protection.h | | 
 | `MON_ERROR_CODE` | 25 | code | latch | see  file current protection.h | | 
+| `MON_ERROR_CURRENT` | 26 | % | latch | phase current or battery current when error occured | | 
+| `MON_DEBUG` | 27 | code | latch | see  file current protection.h | | 
 
 
 *   Angles: all in degrees rounded to the nearest, with an offset of 100 (100 = 0 degree; psi, lead and correction). 255 = no sample since the reset (min/max of the correction and of psi only).
-*   Percentages refer to the FULL nominal values (40 A phase, 21 A battery)
+*   Percentages refer to the FULL nominal values (depends on the type of current : 40 A phase, 21 A battery)
 *   Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on +) and during the first PROTECTION_START_DELAY_MS.
 *   The lead correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
 *   To display the error flags (24) use only coaster brake ADC parameter
 *   The meaning of values in MON_ERROR_CODE is documented in file current_protection.h
-*   Using an Id outside the list will display ui8_mon_default_foc or ui8_mon_default_motoer_current (those 2 free fields can be useful for live debugging without using uc scope) 
+*   MON_ERROR_CURRENT captures (latch) the current associated to MON_ERROR_CODE. 
+*   Using an Id outside the list will display 51.0 in motor current and 254 in FOC (= out of range).
+*   MON_DEBUG : foressen for live debugging of 2 free field without usinc uc scope tool: will display ui8_debug_in_foc in FOC (on technical screen) and ui8_mon_debug_in_motor_current in  "motor current" (on main screen)
 *   Reset :  the max/min values and most of the error flags can be reset turning the light ON or OFF (long press on + with 860C display)
 
 

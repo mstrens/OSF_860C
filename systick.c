@@ -288,9 +288,9 @@ void SysTick_Handler(void) {
 #define DEBUG_TORQUE_OFFSET_REVERSE (0)     // to debug reverse pedaling
                 #if DEBUG_TORQUE_OFFSET_REVERSE == (1)
                     if (ui16_adc_torque_offset_auto < 255) {
-                        ui8_mon_default_foc = (uint8_t) ui16_adc_torque_offset_auto;
+                        ui8_mon_debug_in_foc = (uint8_t) ui16_adc_torque_offset_auto;
                     } else{
-                        ui8_mon_default_foc = 255;
+                        ui8_mon_debug_in_foc = 255;
                     }
                 #endif                
                 
@@ -963,6 +963,19 @@ static uint8_t mon_get_error_flags(void) {
     return f;
 }
 
+// current latched with the error code, in % of the nominal (phase or battery according to the code)
+static uint16_t mon_x_error_current(void) {
+    switch (ui8_current_protection_code) {
+        case CPROT_FATAL_PHASE_PEAK:
+        case CPROT_FATAL_PHASE_CRITICAL:
+        case CPROT_SOFT_PHASE_RMS:       return mon_x_phase_pct(ui32_error_current_raw);
+        case CPROT_FATAL_BATT_OVERCURRENT:
+        case CPROT_FATAL_IDC_FAST:
+        case CPROT_SOFT_IDC_SLOW:        return mon_x_idc_pct(ui32_error_current_raw);
+        default:                         return MON_X_OUT_OF_RANGE;   // no code, or comparator (no measurement)
+    }
+}
+
 // Helper for (X * 10 + 9) / 14 saturated to 182 (182 * 14 / 10 = 254 is the largest value the display can show in a byte)
 static uint8_t mon_scale_10_14(uint16_t x) {
     uint32_t v = ((uint32_t)x * 10u + 9u) / 14u;
@@ -1005,7 +1018,12 @@ uint8_t get_monitor_value_for_foc(uint8_t id) {
         case MON_ERROR_FLAGS:       return 182; // always (255 * 10 + 9) / 14 -> displays 254
         case MON_ERROR_CODE:        return mon_scale_10_14(ui8_current_protection_code);
 
-        default:                    return mon_scale_10_14(ui8_mon_default_foc);
+        case MON_ERROR_CURRENT:
+            x = mon_x_error_current();
+            return (x == MON_X_OUT_OF_RANGE) ? 182 : mon_scale_10_14(x);
+        case MON_DEBUG:           return mon_scale_10_14(ui8_mon_debug_in_foc);
+
+        default:                    return 182; // unknown id
     }
 
     // Common return for Note (1) and Note (2) angles
@@ -1049,7 +1067,12 @@ uint8_t get_monitor_value_for_motor_current(uint8_t id) {
         case MON_ERROR_FLAGS:       return mon_get_error_flags() / 2u;
         case MON_ERROR_CODE:        return ui8_current_protection_code / 2u;
 
-        default:                    return ui8_mon_default_motor_current / 2u;
+        case MON_ERROR_CURRENT:
+            x = mon_x_error_current();
+            return (x == MON_X_OUT_OF_RANGE) ? 255 : (uint8_t)(x / 2u);
+        case MON_DEBUG:           return ui8_mon_debug_in_motor_current / 2u;
+
+        default:                    return 255; // unknown id
     }
 
     // Common return for Note (1) and Note (2) angles: X / 2, or 255 if out of range
@@ -1249,11 +1272,12 @@ volatile uint16_t ui16_idc_slow_warn_15b = CPROT_IDC_SLOW_WARN_HW_15B;
 
 // Soft protections: the code is latched for the display (ui8_tx_buffer[18]) but never replaces a fatal one (see current_protection.h).
 // The interrupts are masked during the test and the write because the fatal codes are written from interrupts.
-static void cprot_report_soft(uint8_t ui8_code)
+static void cprot_report_soft(uint8_t ui8_code, uint32_t ui32_current_raw)
 {
     uint32_t ui32_primask = __get_PRIMASK();
     __disable_irq();
     if ((ui8_current_protection_code == CPROT_NONE) || (ui8_current_protection_code > CPROT_FATAL_LAST)) {
+        ui32_error_current_raw = ui32_current_raw;
         ui8_current_protection_code = ui8_code;
     }
     __set_PRIMASK(ui32_primask);
@@ -1269,7 +1293,7 @@ void systick_security_checks(void){
         t_current_rms_persist++;
         if(t_current_rms_persist > 100) {
             t_current_rms_persist--;
-            if (!fault_current_rms) cprot_report_soft(CPROT_SOFT_PHASE_RMS); // only at the beginning of the protection
+            if (!fault_current_rms) cprot_report_soft(CPROT_SOFT_PHASE_RMS, ui32_Imag2_filt); // only at the beginning of the protection
             fault_current_rms = true;
             mon_flags |= MON_FLAG_SOFT_PHASE;   // road monitor
             duty_limit_active = true;
@@ -1283,7 +1307,7 @@ void systick_security_checks(void){
         t_idc_slow_persist++;
         if(t_idc_slow_persist > 100){
             t_idc_slow_persist--;
-            if (!fault_Idc_slow) cprot_report_soft(CPROT_SOFT_IDC_SLOW); // only at the beginning of the protection
+            if (!fault_Idc_slow) cprot_report_soft(CPROT_SOFT_IDC_SLOW, (uint32_t)ui8_adc_battery_current_filtered << 5); // only at the beginning of the protection
             fault_Idc_slow = true;
             mon_flags |= MON_FLAG_SOFT_BATT;    // road monitor
             duty_limit_active = true;

@@ -1174,6 +1174,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 
         if (ui8_phase_peak_persist >= CURRENT_PEAK_PERSIST_CYCLES) {
             if (!fault_phase_current_peak) { // code for the display, only the first time
+                ui32_error_current_raw = ui32_Imag2;
                 ui8_current_protection_code = (ui32_Imag2 > CURRENT_PEAK_CRITICAL2) ? CPROT_FATAL_PHASE_CRITICAL : CPROT_FATAL_PHASE_PEAK;
             }
             fault_phase_current_peak = true;
@@ -1186,7 +1187,10 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     #ifndef DISABLE_IDC_FAST_PROTECTION
     // Idc fast protection: one sample of the battery current above the limit
     if ((ui32_ms_counter > PROTECTION_START_DELAY_MS) && (ui32_adc_battery_current_15b > IDC_FAST_TRIP)) {
-        if (!fault_idc_fast) ui8_current_protection_code = CPROT_FATAL_IDC_FAST; // code for the display, only the first time
+        if (!fault_idc_fast) { // code for the display, only the first time
+            ui32_error_current_raw = ui32_adc_battery_current_15b;
+            ui8_current_protection_code = CPROT_FATAL_IDC_FAST;
+        }
         fault_idc_fast = true;
         motor_disable_pwm();
         ui8_motor_enabled = 0;

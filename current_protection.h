@@ -94,7 +94,9 @@
 * MON_IDC_MAX:            23   % (3)   max    Batt. current          ui32_adc_battery_current_15b       Nominal batt. current (21A) (CPROT_HW_BATT_CURRENT_MAX_FULL_X10)
 * MON_ERROR_FLAGS:        24  binary(4)latch  See note 1
 * MON_ERROR_CODE:         25  code(5)  latch  see CPROT_FATAL_... and CPROT_SOFT_... below
-*                      Others :  (5)          For debugging          ui8_mon_default_foc or ui8_mon_default_motor_current (free for live debugging)
+* MON_ERROR_CURRENT:      26  % (3)   latch  Current of the code     phase codes: 40 A, battery codes: 21 A; out of range if no code or comparator
+* MON_DEBUG:              27      (5)          For debugging          ui8_mon_debug_in_foc or ui8_mon_debug_in_motor_current (free for live debugging)
+*                      Others : out of range (182 in buffer[18] -> 254 in FOC on display, 255 in buffer[20] -> 51.0 in motor curent on display)
 *
 *   Angles: all in 1/10 of degrees rounded to the nearest. Apply for psi, lead and correction. 255 = no sample since the reset (min/max of the correction and of psi only).
 *        The correction is recorded only above the speed threshold (below it, it is forced to 0); psi only when Iq is above about 2 A.
@@ -328,6 +330,8 @@ static inline uint16_t cprot_batt_reg_steps(uint16_t cfg_steps, uint8_t power_di
 // !!!!!! use only code multiple of 14 because field sent in tx_buffer[20] is converted twice (*10/14 - in OSF and in display) and may be corrupted
 
 extern volatile uint8_t ui8_current_protection_code;   // latched code, 0 = none (defined in ebike_app.c, sent to the display)
+// raw current latched with ui8_current_protection_code: phase codes = |I|^2 (12 bits counts^2), battery codes = Idc (15 bits units)
+extern volatile uint32_t ui32_error_current_raw;
 extern volatile bool fault_comparator;                  // set by the VADC comparator interrupt (motor.c), never cleared (fatal)
 uint8_t systick_current_limit_active(void);             // 1 while a soft protection limits the duty (systick.c)
 extern volatile uint16_t ui16_idc_slow_warn_15b;        // soft threshold of the battery current (15 bits), computed in ebike_app.c from the battery limit of the display (systick.c)
@@ -354,7 +358,9 @@ typedef enum __attribute__((packed)) {
     MON_IDC_FILT_MAX,       // 22
     MON_IDC_MAX,            // 23
     MON_ERROR_FLAGS,        // 24
-    MON_ERROR_CODE          // 25
+    MON_ERROR_CODE,         // 25
+    MON_ERROR_CURRENT,      // 26 current at the moment the error code was latched (% of the nominal current - phase or battery depending on the code)
+    MON_DEBUG               // 27 ui8_mon_debug_in_foc / ui8_mon_debug_in_motor_current (debug)
 } monitor_id_t;
 
 

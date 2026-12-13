@@ -97,6 +97,7 @@ uint8_t ui8_duty_cycle_target = 0;
 //  - flag ERROR_BATTERY_OVERCURRENT in tx byte 19 : set for the fatal ones (in ui8_m_system_state) and, only while active, for the soft ones
 // ---------------------------------------------------
 volatile uint8_t ui8_current_protection_code = CPROT_NONE;
+volatile uint32_t ui32_error_current_raw = 0; // current latched with the code (see current_protection.h)
 
 // Current limits (called when a frame of the display arrives and every 25 ms because of the battery voltage).
 //  - the regulation of the duty uses min(battery limit of the display, power of the selected mode / battery voltage): the only limit that depends on the mode
@@ -357,8 +358,8 @@ uint32_t ui32_current_1_rotation_ma = 0; // average current over 1 electric rota
 // added to select one field that can be monitored on display (when it is the max of a field, it can be reset switching the light on or off - pressing long on + key )
 uint8_t ui8_mon_id_for_foc = 0; // based on index in an array. Value in array received in rx_buffer[52] from communication frame = torque angle adj on 860c display
 uint8_t ui8_mon_id_for_motor_current = 0; // based Value received in rx_buffer[81] from communication frame = coaster threshold on 860C display
-uint8_t ui8_mon_default_foc = 100;             // value displayed in FOC (on technical menu) when mon_id_for_foc is out of range
-uint8_t ui8_mon_default_motor_current = 200;   // value displayed in "motor current" (on main screen) when mon_id_for_motor_current is out of range
+uint8_t ui8_mon_debug_in_foc = 100;             // value displayed in FOC (on technical menu) for MON_DEBUG
+uint8_t ui8_mon_debug_in_motor_current = 200;   // value displayed in "motor current" (on main screen) for MON_DEBUG
 
 // system functions
 static void get_battery_voltage(void);
@@ -693,8 +694,14 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		}
 		if (ui8_error_battery_overcurrent_counter >= ui8_delay) {
 			if (!ui8_batt_overcurrent_reported) {
-				if ((ui8_current_protection_code == CPROT_NONE) || (ui8_current_protection_code > CPROT_FATAL_LAST))
-    					ui8_current_protection_code = CPROT_FATAL_BATT_OVERCURRENT;// code for the display, only the first time
+				// interrupts masked: the code and its current must stay paired (fatal codes are also written from interrupts)
+				uint32_t ui32_primask = __get_PRIMASK();
+				__disable_irq();
+				if ((ui8_current_protection_code == CPROT_NONE) || (ui8_current_protection_code > CPROT_FATAL_LAST)) {
+					ui32_error_current_raw = (uint32_t)ui8_adc_battery_current_filtered << 5;
+					ui8_current_protection_code = CPROT_FATAL_BATT_OVERCURRENT;// code for the display, only the first time
+				}
+				__set_PRIMASK(ui32_primask);
 				ui8_batt_overcurrent_reported = 1;
 			}
 			ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ; 
