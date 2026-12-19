@@ -32,8 +32,6 @@ volatile uint32_t ui32_cadence_last_ticks[6] = {0};   // timestamps pédalage (c
 volatile uint32_t ui32_wheel_last_pwm_ticks = 0; // dernier front roue (ui32_pwm_ticks)
 volatile uint16_t ui16_cadence_reverse_ref_counter = 0; // count reverse PAS (to update ttorque sensor offset)
 
-uint8_t lead_angle_multiplicator = 64;
-
 // battery current variables
 
 // ADC Values
@@ -308,39 +306,17 @@ void SysTick_Handler(void) {
     ui16_adc_voltage = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_VDC_RESULT_REG ) & 0x0FFF) >> 2; // battery gr1 ch6 result 6
 
     //     6) get brake state-
-    ui8_brake_state = XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0; // Low level means that brake is on
+    // debounce: the new state must be read BRAKE_DEBOUNCE_MS times in a row (this code runs every 1 ms)
+    #define BRAKE_DEBOUNCE_MS 4
+    static uint8_t ui8_brake_debounce_cnt = 0;
+    uint8_t ui8_brake_input = (XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0); // Low level means that brake is on
+    if (ui8_brake_input == ui8_brake_state) {
+        ui8_brake_debounce_cnt = 0;
+    } else if (++ui8_brake_debounce_cnt >= BRAKE_DEBOUNCE_MS) {
+        ui8_brake_state = ui8_brake_input;
+        ui8_brake_debounce_cnt = 0;
+    }
         
-    /*  Has been commented for testing PLL; 
-    // this code is not used anymore because lead angle is now calculated based on rpm and then automatically optimised based on ID, IE currents
-    //     5) get lead angle 
-    static uint32_t ui32_foc_angle_accum = 0; // use more bits for better accuracy in IIR
-    // update foc_angle and adc_motor_phase_current
-        // foc_angle is added to the position given by hall sensor + interpolation )
-        
-//            if (ui8_foc_flag) { // is set on 1 when rotor is at 150° so once per electric rotation
-				//uint16_t ui16_adc_foc_angle_current = ((uint16_t)(ui8_adc_battery_current_filtered ) + (ui16_adc_motor_phase_current )) >> 1;
-                // mstrens : added 128 for better rounding
-                //ui8_foc_flag = ((ui16_adc_foc_angle_current * ui8_foc_angle_multiplicator) + 128) >> 8 ; // multiplier = 39 for 48V tsdz2, 
-                // foc based on current
-                //uint16_t ui8_foc = ((uint16_t) ui8_adc_battery_current_filtered * (uint16_t) ui8_foc_angle_multiplicator)  ; // multiplier = 39 for 48V tsdz2, 
-                // foc based on velocity
-                // ratio RPM to velocity is 4,474; so for 1000 rpm => velocity = 4474
-                // with multiplicator = 64  ,  foc = 4474 * 64 / 256 => foc = about 1120 = about 4 ° in Q8_8
-            uint32_t ui32_foc = ((ui32_hall_velocity_q8_8X1024 * (uint32_t) lead_angle_multiplicator )>>8) ; 
-            // * 64 >> 8 = 64/256 
-            
-            // max = 23 *100 / 16 * 40 = 22
-            if (ui32_foc > (25 * 256)) // limit in Q8_8
-                ui32_foc = (25 * 256);
-            // filtre iir convergent
-            ui32_foc_angle_accum = ui32_foc_angle_accum - (ui32_foc_angle_accum >> 4) + (ui32_foc);
-            ui16_g_foc_angle_q8_8 = (uint16_t)(ui32_foc_angle_accum >> 4);
-        } else { // duty cycle = 0
-            ui16_adc_motor_phase_current = 0;
-            ui32_foc_angle_accum = 0; // reset accumulator (used for accuracy)
-            ui16_g_foc_angle_q8_8 = 0;             
-        }
-    */
     static uint16_t tick_5ms = 5;
     tick_5ms--;
     if (tick_5ms == 0) {
@@ -361,15 +337,15 @@ void SysTick_Handler(void) {
 // ---------------------------------------------------
 // constant and formats for lead angle 
 // ---------------------------------------------------
-#define Q30_SCALE           (1UL << 30)
 #define DEG_TO_Q8_8(x)      ((uint16_t)((x) * (65536.0f / 360.0f) + 0.5f))
 #define HALL_VELOCITY_RATIO          (4.474f)      // ratio between RPM and hall velocity_q8_8x1024
 
 #define LEAD_STEP_MIN_DEGREE  (0.01)       // finer steps near optimum (was 0.02)
 #define LEAD_STEP_MAX_DEGREE  (0.08)       // reduced slew rate: 16°/s vs 70°/s (was 0.35)
-#define MAX_LEAD_CORR_DEGREE  (10)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
+#define MAX_LEAD_CORR_DEGREE  (7)          // correction range ±7° (was ±4°, originally ±10°); set to 0 for first debuging
 
 #define LOW_SPEED_RPM        (200)       // below this speed, lead angle is set on 0
+#define HALL_LOW_SPEED_THRESHOLD ((uint32_t)(LOW_SPEED_RPM * HALL_VELOCITY_RATIO + 0.5f))
 #define SPEED_FILTER_A_Q15   (30000)  // coeff IIR vitesse (α≈0.9)
 #define SPEED_FILTER_B_Q15   (32768 - SPEED_FILTER_A_Q15)
 
@@ -377,9 +353,6 @@ void SysTick_Handler(void) {
 #define K_REL_Q15            (983)       // 0.03 * 32768 (3%) — reduced from 5% to allow tighter convergence under load
 #define HYST_FACTOR_Q15      (29491)     // 0.9 en Q15
 
-#define LEAD_ANGLE_Q8_8_PER_ADC_STEP (17) // = 750 / 45 = 17 : Test showed that for a speed of about 2500 RPM,
-                 // lead angle should varies by about 3° = 750 q8_8 units for a delta of 45 ADC steps
-                 //                           45 = between 10 and 55 ADC current 10 bits
 
 // Id and Iq are summed on ID_IQ_COUNTER values in the PWM interrupt and divided here with a shift (a division in SysTick is avoided on purpose)
 #define ID_IQ_LOG2 (6)   // 2^6 = 64 = ID_IQ_COUNTER
@@ -412,31 +385,13 @@ _Static_assert((1 << ID_IQ_LOG2) == ID_IQ_COUNTER, "ID_IQ_LOG2 must match ID_IQ_
 #define LEAD_STEP_MIN_Q8_8  ((uint16_t)(LEAD_STEP_MIN_DEGREE * (65536.0f / 360.0f) + 0.5f)) // apply on total   
 #define LEAD_STEP_MAX_Q8_8  ((uint16_t)(LEAD_STEP_MAX_DEGREE * (65536.0f / 360.0f) + 0.5f)) // apply on total
 
-// ---------------------------------------------------
-// Tables de base (utilisateur)
-// ---------------------------------------------------
-// Derived from: angle(RPM) = 0.464 × arctan(0.000297 × RPM)
-// See lead_angle_curve.md for curve fitting details
-const uint16_t speed_tab[] = {0,     500,  1000, 2000, 3000, 4000, 4700, 5500};
-#define SPEED_TAB_SIZE (sizeof(speed_tab) / sizeof(speed_tab[0]))
-                              // RPM:  0     500   1000  2000   3000   4000   4700   5500
-const float lead_base_deg[] = {0.0f, 4.0f, 8.0f, 14.0f, 19.0f, 23.0f, 25.0f, 27.0f};
 
-// ---------------------------------------------------
-// Tables internes générées au premier passage
-// ---------------------------------------------------
-static uint16_t velocity_tab[SPEED_TAB_SIZE];
-static uint16_t lead_base_q8_8[SPEED_TAB_SIZE];
-static uint32_t inv_delta_velocity_q30[SPEED_TAB_SIZE - 1];
-static uint32_t hall_low_speed_threshold = 0;
-static uint8_t tables_initialized = 0;
 
 // ---------------------------------------------------
 // Variables dynamiques
 // ---------------------------------------------------
 
 static int32_t  i32_pll_velocity_filt_q8_8X1024 = 0;
-static int16_t __attribute__((unused)) i16_adc_battery_current_for_lead_base = 0; // only used with LEAD_BASE_NEW = 0
 // Deadband adaptatif
 static int32_t last_deadband = 0;
 uint16_t ui16_lead_base_rpm_q8_8 = 0;
@@ -444,7 +399,7 @@ uint16_t ui16_lead_base_current_q8_8 = 0;
 uint16_t ui16_lead_base_total_q8_8 = 0; 
 uint16_t ui16_lead_corr_q8_8 = 0;
 static int32_t  lead_corr_q8_8 = 0;
-static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
+int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
 static uint8_t  fw_freeze_ticks = 0;     // the lead correction stays frozen while the FW is active and for FW_RESUME_TICKS after
 static int32_t  i32_id_fw_q4 = 0;        // filtered Id for the FW limit (15 bits units x 16)
 volatile uint8_t ui8_fw_reset_request = 0; // set to 1 by motor.c (ISR 0, motor_just_starting): the FW state restarts from 0 (consumed in update_field_weakening)
@@ -464,10 +419,9 @@ volatile int16_t i16_lead_manual_offset_x10 = 0;    // manual lead offset in 0.1
 //     A0 = 7.73 deg ; G = 0.00071 deg/(erps.V) ; K = 0.0296 deg per count of Iq ; IQ0 = 15 counts
 // Fit: 32 points, 34 to 49 V, 74 to 266 erps, Iq up to 292 counts, residual standard deviation 0.34 deg.
 // Not measured: below 74 erps (about 1100 rpm), so A0 is ramped from 0 at standstill (the former table gave 8 deg at 1000 rpm).
-// The automatic correction (Id) removes the rest. Set LEAD_BASE_NEW to 0 to get back the former table (speed) + Idc term.
+// The automatic correction (Id) removes the rest. 
 // Iq (counts) = Iq of 15 bits units / 8 = sf_iq_x10 / 10 ; Iq is a better variable than Idc (Idc = about 0.03 x duty x Iq).
 // ---------------------------------------------------
-#define LEAD_BASE_NEW            (1)
 #define LEAD_A0_KNEE_RPM         (1000)
 #define LEAD_A0_KNEE_VEL         ((uint32_t)(LEAD_A0_KNEE_RPM * HALL_VELOCITY_RATIO + 0.5f))  // hall velocity unit = rpm x 4.474
 #define LEAD_IQ_FILTER_SHIFT     (4)   // IIR on Iq at each new measurement (about every 5 ms): tau = 5 ms x 2^shift = 80 ms (the noise on Iq is sigma = 28 counts)
@@ -479,48 +433,6 @@ volatile uint16_t ui16_lead_iq0_15b   = 120;   // IQ0 = 15 counts x 8 (chain fri
 static int32_t i32_iq_base_q4   = 0;           // filtered Iq (15 bits units x 16)
 static int32_t i32_vbat_base_q4 = 0;           // filtered battery voltage (ADC steps x 16)
 
-// ---------------------------------------------------
-// Fonctions utilitaires
-// ---------------------------------------------------
-uint8_t debug_tab_index = 0; 
-uint16_t debug_velocity_tab = 0;
-uint16_t debug_lead_base_q8_8 = 0;
-
-static void init_lead_tables(void)
-{
-    for (uint8_t i = 0; i < SPEED_TAB_SIZE; i++) {
-        velocity_tab[i] = (uint16_t)(speed_tab[i] * HALL_VELOCITY_RATIO + 0.5f);
-        lead_base_q8_8[i] = DEG_TO_Q8_8(lead_base_deg[i]);
-    }
-
-    for (uint8_t i = 0; i < SPEED_TAB_SIZE - 1; i++) {
-        uint32_t delta = (uint32_t)(velocity_tab[i + 1] - velocity_tab[i]);
-        if (delta == 0) delta = 1;
-        inv_delta_velocity_q30[i] = Q30_SCALE / delta;
-    }
-    hall_low_speed_threshold = (uint32_t)(LOW_SPEED_RPM * HALL_VELOCITY_RATIO + 0.5f);
-
-    tables_initialized = 1;
-}
-
-static uint16_t __attribute__((unused)) interpolate_lead_base_from_hall_velocity(uint16_t hall_vel)
-{
-    if (hall_vel <= velocity_tab[0])
-        return lead_base_q8_8[0];
-    if (hall_vel >= velocity_tab[SPEED_TAB_SIZE - 1])
-        return lead_base_q8_8[SPEED_TAB_SIZE - 1];
-
-    uint8_t idx = 0;
-    while (hall_vel > velocity_tab[idx + 1])
-        idx++;
-
-    uint32_t delta_hall_vel = hall_vel - velocity_tab[idx];
-    uint32_t t_q15 = (delta_hall_vel * inv_delta_velocity_q30[idx])>>15; // >>15 because number can be to big
-    uint32_t delta_angle = (uint32_t)(lead_base_q8_8[idx + 1] - lead_base_q8_8[idx]);
-    uint32_t interp = (uint32_t)lead_base_q8_8[idx] + ((t_q15 * delta_angle) >> 15); // >>15 is the remaining part of inv_...q30
-
-    return (uint16_t)interp;
-}
 
 
 static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)
@@ -835,13 +747,15 @@ extern volatile int32_t debug_id, debug_iq;
 // the percentages refer to the FULL nominal values (40 A phase, 21 A battery), not scaled by CPROT_TEST_SCALE_PERCENT
 extern volatile uint32_t ui32_Imag2_filt, ui32_Imag2_reg, ui32_Imag2_max, ui32_mon_idc_max_15b; // motor.c
 volatile uint8_t ui8_mon_reset_request = 0;
-static uint32_t mon_imag2_reg_max, mon_imag2_filt_max;
+
+// not static: read by fill_swd_data() in ebike_app.c (also mon_corr_*, mon_psi_*, fw_lead_offset_q8_8)
+uint32_t mon_imag2_reg_max, mon_imag2_filt_max;
 static uint8_t  mon_idc_filt_max, mon_flags;
 static uint16_t mon_duty_max;
-
 static int32_t  mon_lead_base_max, mon_lead_total_max, mon_fw_max;                 // lead units (360/65536 degree)
-static int32_t  mon_corr_min = MON_NONE, mon_corr_max = -MON_NONE;                 // lead units
-static int32_t  mon_psi_min_x10 = MON_NONE, mon_psi_max_x10 = -MON_NONE;           // 0.1 degree
+int32_t  mon_corr_min = MON_NONE, mon_corr_max = -MON_NONE;                 // lead units
+int32_t  mon_psi_min_x10 = MON_NONE, mon_psi_max_x10 = -MON_NONE;           // 0.1 degree
+
 
 static void mon_reset(void)
 {
@@ -1131,14 +1045,7 @@ static void update_field_weakening(uint32_t ui32_vel, uint32_t ui32_vbat_adc)
 // call in Boucle systick 1kHz but process is really done only at 200Hz (so there is enough time to get the sum of 64 measures done in ISR1 ) 
 // ---------------------------------------------------
 void update_lead_angle(void)
-{
-    
-    if (!tables_initialized) init_lead_tables();
-    
-    // to debug filling the tab
-    //debug_velocity_tab = velocity_tab[debug_tab_index];
-    //debug_lead_base_q8_8 = lead_base_q8_8[debug_tab_index];
-    
+{    
     // get PLL velocity
     uint32_t ui32_pll_velocity_q8_8X1024 = pll_get_velocity();
 
@@ -1160,28 +1067,26 @@ void update_lead_angle(void)
         i32_vbat_base_q4 += ((((int32_t) ui16_adc_voltage) << 4) - i32_vbat_base_q4) >> LEAD_VBAT_FILTER_SHIFT;
     uint32_t ui32_vbat_adc = (uint32_t) ((i32_vbat_base_q4 + 8) >> 4);
 
-#if (LEAD_BASE_NEW == 1)
     {
         // A0 (ramped at low speed) + G x erps x Vbat  -> ui16_lead_base_rpm_q8_8 (name kept for ucProbe)
         uint32_t ui32_v_lim = (ui32_vel < LEAD_A0_KNEE_VEL) ? ui32_vel : LEAD_A0_KNEE_VEL;
         uint32_t ui32_a0 = ((uint32_t) ui16_lead_a0_q8_8 * ui32_v_lim) / LEAD_A0_KNEE_VEL;
         uint32_t ui32_gv = ((((ui32_vel * ui32_vbat_adc) >> 4) * (uint32_t) ui16_lead_g_q19) >> 15);
-        ui16_lead_base_rpm_q8_8 = (uint16_t) (ui32_a0 + ui32_gv);
+        uint32_t ui32_base_rpm = ui32_a0 + ui32_gv;
+        if (ui32_base_rpm > 65535u) ui32_base_rpm = 65535u;
+        ui16_lead_base_rpm_q8_8 = (uint16_t) ui32_base_rpm;
+
 
         // K x max(Iq - IQ0, 0) -> ui16_lead_base_current_q8_8 (name kept for ucProbe) ; Iq is filtered where it is measured (below)
         int32_t i32_iq_excess = (i32_iq_base_q4 >> 4) - (int32_t) ui16_lead_iq0_15b;
         if (i32_iq_excess < 0) i32_iq_excess = 0;
         ui16_lead_base_current_q8_8 = (uint16_t) clamp32((i32_iq_excess * (int32_t) ui16_lead_kiq_q8) >> 8, 0, 65535);
     }
-#else
-    ui16_lead_base_rpm_q8_8 = interpolate_lead_base_from_hall_velocity((uint16_t)pll_velocity_used);
-    // add more lead angle when current incease
-    i16_adc_battery_current_for_lead_base = filter_i16((int16_t)ui8_adc_battery_current_filtered,i16_adc_battery_current_for_lead_base, 6);
-    ui16_lead_base_current_q8_8 = (i16_adc_battery_current_for_lead_base * LEAD_ANGLE_Q8_8_PER_ADC_STEP); 
-#endif
-    ui16_lead_base_total_q8_8 = ui16_lead_base_rpm_q8_8 + ui16_lead_base_current_q8_8;
-    if (ui16_lead_base_total_q8_8 > (25<<8))ui16_lead_base_total_q8_8 = (25<<8); // do not exceed 25*360 /256 = 35°
-
+    
+    uint32_t ui32_base_total = (uint32_t) ui16_lead_base_rpm_q8_8 + ui16_lead_base_current_q8_8;
+    if (ui32_base_total > (25u << 8)) ui32_base_total = (25u << 8); // do not exceed 25*360 /256 = 35°
+    ui16_lead_base_total_q8_8 = (uint16_t) ui32_base_total;
+    
     // lead correction based on Id (taking care of Iq and speed)
     int32_t Id_effective = 0; // stays 0 (no correction step) when no new measurement is available
     int32_t abs_Iq = 1;       // used by the step computation below (only when Id_effective != 0)
@@ -1195,12 +1100,10 @@ void update_lead_angle(void)
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
-        if (((uint32_t) pll_velocity_used >= hall_low_speed_threshold) && (ui16_g_duty_cycle > 0)) mon_psi(Id_filt, Iq_filt); // update psi monitoring
-        i32_id_fw_q4 += ((Id_filt << 4) - i32_id_fw_q4) >> FW_ID_FILTER_SHIFT;   // for the FW limit (new measurement only)
-#if (LEAD_BASE_NEW == 1)
+        if (((uint32_t) pll_velocity_used >= HALL_LOW_SPEED_THRESHOLD) && (ui16_g_duty_cycle > 0)) mon_psi(Id_filt, Iq_filt); // update psi monitoring
+        i32_id_fw_q4 += ((Id_filt * 16) - i32_id_fw_q4) >> FW_ID_FILTER_SHIFT;   // for the FW limit (new measurement only)
         // Iq for the lead base: light IIR (tau = 80 ms) only on a new measurement, which removes the noise but follows the load faster than the correction (16 deg/s max)
-        i32_iq_base_q4 += ((Iq_filt << 4) - i32_iq_base_q4) >> LEAD_IQ_FILTER_SHIFT;
-#endif
+        i32_iq_base_q4 += ((Iq_filt * 16) - i32_iq_base_q4) >> LEAD_IQ_FILTER_SHIFT;
         i32_id_sum = 0;
         i32_iq_sum = 0;
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter (must stay the last write: it restarts the accumulation in the PWM interrupt)
@@ -1209,7 +1112,7 @@ void update_lead_angle(void)
         int32_t abs_Id = (Id_filt < 0) ? -Id_filt : Id_filt;
         abs_Iq = (Iq_filt < 0) ? -Iq_filt : Iq_filt;
         if (abs_Iq < 1) abs_Iq = 1; // protection
-        int32_t Trel = (abs_Iq * K_REL_Q15) >> 15; // = 5% of Iq
+        int32_t Trel = (abs_Iq * K_REL_Q15) >> 15; // = 3% of Iq
         int32_t T = (Trel > IDABS_DEFAULT) ? Trel : IDABS_DEFAULT;
         int32_t T_low = (last_deadband == 0) ? T : ((last_deadband * HYST_FACTOR_Q15) >> 15);
         if (T > last_deadband)
@@ -1220,14 +1123,14 @@ void update_lead_angle(void)
     }
     
     // Reset du correctif si vitesse trop basse
-    if ((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)) {
+    if ((pll_velocity_used < HALL_LOW_SPEED_THRESHOLD) || (ui8_lead_corr_enable == 0)) {
         lead_corr_q8_8 = 0;
     } else if ((Id_effective != 0) && (fw_lead_offset_q8_8 == 0) && (fw_freeze_ticks == 0)) { // the correction is frozen while FW applies (Id < 0 is wanted) and for FW_RESUME_TICKS after
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
         if (step_q15 > (1 << 15)) step_q15 = (1 << 15); // ratio |Id/Iq| capped at 1.0 (avoid int32 overflow; step is clamped to max anyway)
         int32_t step = (step_q15 * LEAD_STEP_MAX_Q8_8) >> 15;
-        step = clamp32(step, LEAD_STEP_MIN_Q8_8, LEAD_STEP_MAX_Q8_8); // limit step per iteration between 0,02° and 0,35°
+        step = clamp32(step, LEAD_STEP_MIN_Q8_8, LEAD_STEP_MAX_Q8_8); // limit step per iteration between 0,01° and 0,08°
         if (Id_effective > 0)
             lead_corr_q8_8 += step;
         else
@@ -1250,7 +1153,7 @@ void update_lead_angle(void)
     ui16_lead_total_q8_8 = (uint16_t) clamp32(i32_lead_total_q8_8, 0, (int32_t) LEAD_TOTAL_MAX_Q8_8);
 
    // road monitor (200 Hz): same speed condition as the reset of the correction above
-    mon_update_200hz((uint8_t) !((pll_velocity_used < hall_low_speed_threshold) || (ui8_lead_corr_enable == 0)));
+    mon_update_200hz((uint8_t) !((pll_velocity_used < HALL_LOW_SPEED_THRESHOLD) || (ui8_lead_corr_enable == 0)));
 
     #if (DEBUG_SLOW_FILTERS == (1))
     update_slow_filters();   // slow filters and derived values for ucProbe (tests)
@@ -1353,7 +1256,6 @@ uint8_t ui8_controller_duty_cycle_ramp_up_inverse_step_prev= 0;
 uint16_t ui16_controller_duty_cycle_ramp_up_step= 0;
 uint16_t ui16_controller_duty_cycle_ramp_down_step= 0;
 
-uint32_t debug_duty_limit_active_cnt = 0;
 
 // 1 while a soft current protection limits the duty (shown to the display with the overcurrent flag, see ebike_app.c)
 uint8_t systick_current_limit_active(void) {
@@ -1411,6 +1313,7 @@ static uint8_t shift_brake_control(void) {
 }
 
 #define PHASE_OVER_RAMP_DOWN_STEP   256    // Q8.8 per ms (1 duty unit per ms): minimum ramp down when the phase current is too high
+extern uint16_t ui16_adc_battery_voltage_filtered; // ebike_app.c
 void update_duty_cycle(void){   // called by systick at 1 kHz
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
@@ -1437,12 +1340,11 @@ void update_duty_cycle(void){   // called by systick at 1 kHz
     if(duty_limit_active) {
         // reduce duty_cycle by about 1/64, and at least by 1: when duty < 64, (duty >> 6) is 0 and the duty would never reach 0
         if (ui16_g_duty_cycle > 0) ui16_g_duty_cycle -= (ui16_g_duty_cycle >> 6) + 1;
-        debug_duty_limit_active_cnt++;
         return;
     } 
-
-    if (ui8_shift_active) return; // short brake (gear shift): the duty cycle is already managed
-
+    
+    if (ui8_shift_active && (ui32_Imag2_reg <= ui32_imag2_regul_max)) return; // phase over current: the normal ramp down below takes over
+    
     // normal duty_cycle regulation
     uint8_t ui8_phase_over = (ui32_Imag2_reg > ui32_imag2_regul_max);
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
@@ -1450,7 +1352,7 @@ void update_duty_cycle(void){   // called by systick at 1 kHz
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
             || ui8_phase_over                                        // motor phase current is too high
             //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
-            || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
+            || (ui16_adc_battery_voltage_filtered < ui16_adc_voltage_cut_off)                   // voltage is to low (filtered in ebike_app.c)
             || (ui8_brake_state)                                                              // brake is ON
             ) {                                                           
         // ramp down the duty cycle (the field weakening is handled in update_lead_angle())

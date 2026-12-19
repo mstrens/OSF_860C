@@ -85,7 +85,7 @@ uint8_t ui8_duty_cycle_ramp_down_inverse_step_default = PWM_DUTY_CYCLE_RAMP_DOWN
 uint16_t ui16_battery_voltage_filtered_x1000 = 0;
 static uint8_t ui8_battery_current_filtered_x5 = 0;
 static uint8_t ui8_motor_current_filtered_x5 = 0;
-static uint16_t ui16_adc_battery_voltage_filtered = 0;
+uint16_t ui16_adc_battery_voltage_filtered = 0; // also used by systick.c
 uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
 uint8_t ui8_adc_battery_current_target = 0;
 uint8_t ui8_duty_cycle_target = 0;
@@ -133,7 +133,8 @@ uint16_t ui16_motor_speed_erps = 0;
 
 // cadence sensor
 // CADENCE_SENSOR_CALC_COUNTER_MIN = 4270 is from TSDZ2; here divided by 19 to take care that timeout counter is at 1khz instead of 19khz 
-uint16_t ui16_cadence_ticks_count_min_speed_adj = (CADENCE_SENSOR_CALC_COUNTER_MIN/19);
+volatile uint16_t ui16_cadence_ticks_count_min_speed_adj = (CADENCE_SENSOR_CALC_COUNTER_MIN/19);
+
 static uint8_t ui8_pedal_cadence_RPM = 0;
 // added by mstrens to allow faster torque decrease 
 uint8_t ui8_pedal_cadence_RPM_previous = 0;
@@ -168,7 +169,7 @@ static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0; // torque after normal
 //static uint16_t ui16_pedal_torque_x100 = 0; // mstrens :  not used because hybrid mode recalculate it
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
 static uint8_t ui8_hybrid_torque_parameter = 0;
-static uint8_t ui8_eMTB_based_on_power = 1;
+static uint8_t ui8_eMTB_based_on_power = 1;  // this parameter is not used anymore because emtb uses the same code as torque assist mode (does not depend directly on battery voltage)
 // added by mstrens
 #define TOFFSET_CYCLES 120 // 3sec (25ms*120)
 static uint8_t toffset_cycle_counter = 0;
@@ -222,7 +223,8 @@ static void update_pedal_torque_state(void);
 uint8_t pedal_torque_linearise_adc(uint16_t ui16_adc_torque_filtered);
 static uint16_t pedal_torque_denormalize_for_display( uint16_t ui16_torque_norm);
 static void update_ramp_up_with_torque_impulse();
-
+void swd_log_init(void);
+void fill_swd_data(void);
 
 // values used to linearise and normalise ADC torque
 uint16_t ui16_adc_pedal_torque_adc_knee;    // ADC at knee point
@@ -240,9 +242,9 @@ uint8_t ui8_wheel_speed_simulate = 0;  //added by mstrens to simulate a fixed sp
 
 
 // motor temperature control
-static uint16_t ui16_motor_temperature_filtered_x10 = 0;
-static uint8_t ui8_motor_temperature_max_value_to_limit = 0;
-static uint8_t ui8_motor_temperature_min_value_to_limit = 0;
+//static uint16_t ui16_motor_temperature_filtered_x10 = 0;
+//static uint8_t ui8_motor_temperature_max_value_to_limit = 0;
+//static uint8_t ui8_motor_temperature_min_value_to_limit = 0;
 
 // throttle control
 static uint8_t ui8_adc_throttle_assist = 0;
@@ -275,7 +277,7 @@ static uint8_t ui8_walk_assist_speed_flag = 0;
 static uint8_t ui8_startup_boost_enabled = 0;
 static uint8_t ui8_startup_boost_at_zero = 0;
 static uint8_t ui8_startup_boost_flag = 0;
-static uint16_t ui16_startup_boost_factor_array[120];
+//static uint16_t ui16_startup_boost_factor_array[120];
 static uint8_t ui8_startup_boost_cadence_step = 0;
 
 // smooth start
@@ -372,14 +374,14 @@ static void ebike_control_motor(void);
 static void check_system(void);
 
 static void set_motor_ramp(void);
-static void apply_startup_boost(void);
+//static void apply_startup_boost(void); not used anymore (power assist mode deleted)
 static void apply_smooth_start(void);
 
-static void apply_power_assist(void);
+//static void apply_power_assist(void);
 static void apply_torque_assist(void);
 static void apply_cadence_assist(void);
-static void apply_emtb_assist(void);
-static void apply_hybrid_assist(void);
+//static void apply_emtb_assist(void);
+//static void apply_hybrid_assist(void);
 static void apply_cruise(void);
 static void apply_walk_assist(void);
 static void apply_calibration_assist(void);
@@ -534,6 +536,12 @@ void ebike_app_controller(void) // is called every 25ms by main()
 		ticks_intervals_status = 0; // reset status to allow a new capture
 	}
 	#endif
+	
+	#if GENERATE_LOG_DATA == (1)
+	// copy the main values in the log area read by the rp2040 via SWD (every 25 ms)
+	fill_swd_data();
+	#endif
+
 }
 
 
@@ -544,6 +552,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT; // 73 = low deceleration
     ui8_adc_battery_current_target = 0;
     ui8_duty_cycle_target = 0;
+	
+	// the current limits depend on the battery voltage: recalculate them (before, they were only calculated when the power of the display changed)
+	update_current_limits();
 	
 	// field weakening: this is only the PERMISSION. The speed condition, the amount of lead, the ramps and the limits (duty, battery voltage, Id)
 	// are all in systick.c (update_field_weakening). The permission is released only after FW_RELEASE_CYCLES x 25 msec without request,
@@ -625,7 +636,7 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			apply_throttle();
 			break;
 		case TEMPERATURE_CONTROL:  // 1 = temperature
-			apply_temperature_limiting();
+			//apply_temperature_limiting();  // in TSDZ8, there is no temperature control foreseen currently
 			if (ui8_throttle_virtual) {apply_throttle();}
 			break;
 		default:
@@ -801,14 +812,14 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 			&& (ui8_adc_battery_current_target > 0U)
 			&& (!fault_phase_current_peak) && (!fault_idc_fast) && (!fault_comparator)   // a protection interrupt may have stopped the motor just before the error bit is set above
+			&& (ui8_assist_level_flag)
+			&& (ui8_m_motor_init_state == MOTOR_INIT_OK)
+			&& (!(ui8_m_system_state && !ui8_assist_with_error_enabled))
 			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))) { // same errors as the ones that stop the motor
 		ui8_motor_enabled = 1;
 		motor_enable_pwm(); // sets motor_just_starting: ISR0 (motor.c) then resets duty cycle and FW; Hall angle and PLL only if speed is unknown
 		// note: motor_enable_pwm() can force ui8_motor_enabled to 0 again because it checks that an error managed in an ISR did not occured (race control) 
 	}
-
-	// the current limits depend on the battery voltage: recalculate them (before, they were only calculated when the power of the display changed)
-	update_current_limits();
 }
 
 
@@ -874,30 +885,6 @@ static void update_ramp_up_with_torque_impulse(){
 	}
 }
 
-// calculate startup boost & new pedal torque delta
-static void apply_startup_boost(void)
-{
-	// startup boost mode
-	switch (ui8_startup_boost_at_zero) {
-		case CADENCE:
-			ui8_startup_boost_flag = 1;
-			break;
-		case SPEED:
-			if (!ui16_wheel_speed_x10) {
-				ui8_startup_boost_flag = 1;
-			}
-			else if (ui8_pedal_cadence_RPM > 45) {
-				ui8_startup_boost_flag = 0;
-			}
-			break;
-	}
-	// pedal torque delta & startup boost
-	if (ui8_startup_boost_flag) {
-		uint32_t ui32_temp = ((uint32_t)(ui16_adc_pedal_torque_delta * ui16_startup_boost_factor_array[ui8_pedal_cadence_RPM])) / 100;
-		ui16_adc_pedal_torque_delta += (uint16_t) ui32_temp;
-	}
-}
-
 
 // calculate smooth start & new pedal torque delta
 static void apply_smooth_start(void)
@@ -919,7 +906,7 @@ static void apply_smooth_start(void)
 	}
 }
 
-
+/*
 static void apply_power_assist(void)
 {
 	//mstrens :here current is based on adc_pedal_torque_delta * cadence * assist_factor * some ratio
@@ -948,7 +935,7 @@ static void apply_power_assist(void)
 		uint32_t ui32_power_assist_x100 = (((uint32_t)(ui8_pedal_cadence_RPM * ui8_power_assist_multiplier_x50))
             * ui32_pedal_torque_x100) >> (9-1); // >> 9 is a fast estimation of a division by 480; 1 is to get a higher current for TSDZ8 
 			
-		/*------------------------------------------------------------------------
+		//------------------------------------------------------------------------
 		NOTE: regarding the human power calculation
 		(1) Formula: pedal power = torque * rotations per second * 2 * pi
 		(2) Formula: pedal power = torque * rotations per minute * 2 * pi / 60
@@ -959,8 +946,7 @@ static void apply_power_assist(void)
 		(7) Formula: assist power * 100  =  torque * 100 * rotations per minute * (100 / 955) * (ui8_power_assist_multiplier_x50 / 50)
 		(8) Formula: assist power * 100  =  torque * 100 * rotations per minute * (2 / 955) * ui8_power_assist_multiplier_x50
 		(9) Formula: assist power * 100  =  torque * 100 * rotations per minute * ui8_power_assist_multiplier_x50 / 480
-		------------------------------------------------------------------------*/
-
+		------------------------------------------------------------------------
 		// calculate target current
 		uint32_t ui32_battery_current_target_x100 = (ui32_power_assist_x100 * 1000) / ui16_battery_voltage_filtered_x1000;
 	
@@ -998,7 +984,7 @@ static void apply_power_assist(void)
 		}
 	}
 }
-
+*/
 
 static void apply_torque_assist(void)
 {
@@ -1117,7 +1103,7 @@ static void apply_cadence_assist(void)
     }
 }
 
-
+/*
 static void apply_emtb_assist(void)
 {
 #define eMTB_ASSIST_DENOMINATOR_MIN			10
@@ -1289,6 +1275,7 @@ static void apply_hybrid_assist(void)
 		}
 	}
 }
+*/
 
 static void apply_walk_assist(void)
 {
@@ -1360,7 +1347,7 @@ static void apply_walk_assist(void)
 			if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
 				if (ui16_wheel_speed_x10 > 0U) {
 					if (ui16_wheel_speed_x10 > WALK_ASSIST_WHEEL_SPEED_MIN_DETECT_X10) {
-						ui8_walk_assist_duty_cycle_target--;
+						if (ui8_walk_assist_duty_cycle_target > WALK_ASSIST_DUTY_CYCLE_MIN) ui8_walk_assist_duty_cycle_target--;
 					}
 					
 					if (ui16_walk_assist_wheel_speed_counter++ >= 10) {
@@ -1368,7 +1355,8 @@ static void apply_walk_assist(void)
 					
 						// set walk assist erps target
 						ui16_walk_assist_erps_target = ((ui16_motor_speed_erps * ui8_walk_assist_speed_target_x10) / ui16_wheel_speed_x10);
-						ui16_walk_assist_erps_min = ui16_walk_assist_erps_target - WALK_ASSIST_ERPS_THRESHOLD;
+						
+						ui16_walk_assist_erps_min =  (ui16_walk_assist_erps_target > WALK_ASSIST_ERPS_THRESHOLD)  ? ui16_walk_assist_erps_target - WALK_ASSIST_ERPS_THRESHOLD : 0;
 						ui16_walk_assist_erps_max = ui16_walk_assist_erps_target + WALK_ASSIST_ERPS_THRESHOLD;
 					
 						// set walk assist speed flag
@@ -1590,6 +1578,7 @@ static void apply_throttle(void)
 	}
 }
 
+/*  Not implemented for TSDZ8 currently
 static void apply_temperature_limiting(void)
 {
 	static uint16_t ui16_adc_motor_temperature_filtered;
@@ -1616,7 +1605,7 @@ static void apply_temperature_limiting(void)
 				0);
 	}
 }
-
+*/
 
 static void apply_speed_limit(void)
 {
@@ -1650,7 +1639,7 @@ static void calc_wheel_speed(void)
 		// rps = PWM_CYCLES_SECOND / ui16_wheel_speed_sensor_ticks (rev/sec)
         // km/h*10 = rps * ui16_wheel_perimeter * ((3600 / (1000 * 1000)) * 10)
         // !!!warning if PWM_CYCLES_SECOND is not a multiple of 1000
-        ui16_wheel_speed_x10 = (uint16_t)(((uint32_t) ui16_wheel_perimeter * ((PWM_CYCLES_SECOND/1000)*36U)) / ui16_tmp);
+        ui16_wheel_speed_x10 = (uint16_t)(((uint32_t) ui16_wheel_perimeter * ((PWM_CYCLES_SECOND*36u)/1000u)) / ui16_tmp);
     }
 	else {
 		#if WHEEL_SPEED_SENSOR_SIMULATION
@@ -1673,12 +1662,18 @@ static void calc_cadence(void)
     // get the cadence sensor ticks from the ISR (save the value)
     uint16_t ui16_cadence_sensor_ticks_temp = ui16_cadence_sensor_ticks;
 
-    // adjust cadence sensor ticks counter min depending on wheel speed
+
+    // The cadence timeout (in ms) decreases with the wheel speed, so that a stop of pedalling is detected faster at high speed.
+    // Limit to this timeout: it must stay longer than the interval between 2 reference pulses of the sensor
+    // (20 per pedal turn: 60000 / (20 * rpm) ms, e.g. 80 ms for 37 rpm).
+    // Values are given in PWM ticks (about 19 kHz) and divided by 19 to get ms:
+    // 4 km/h: 4270 / 19 = 224 ms ; 40 km/h: 1520 / 19 = 80 ms
     ui16_cadence_ticks_count_min_speed_adj = map_ui16(ui16_wheel_speed_x10,
-            40,
-            400,
-            CADENCE_SENSOR_CALC_COUNTER_MIN / 19,            //4270
-            CADENCE_SENSOR_TICKS_COUNTER_MIN_AT_SPEED /19); //341
+		40,
+		400,
+		CADENCE_SENSOR_CALC_COUNTER_MIN / 19,            // 224 ms
+		CADENCE_SENSOR_TICKS_COUNTER_MIN_AT_SPEED / 19); // 80 ms
+
 
     // calculate cadence in RPM and avoid zero division
     // !!!warning if PWM_CYCLES_SECOND > 21845
@@ -1737,6 +1732,8 @@ void get_battery_voltage(void)
     static uint16_t ui16_adc_battery_voltage_accumulated;
 	
     // low pass filter the voltage readed value, to avoid possible fast spikes/noise
+    if (ui16_adc_battery_voltage_accumulated == 0) // first pass: start the filter on the measured value
+        ui16_adc_battery_voltage_accumulated = ui16_adc_voltage << READ_BATTERY_VOLTAGE_FILTER_COEFFICIENT;
     ui16_adc_battery_voltage_accumulated -= ui16_adc_battery_voltage_accumulated >> READ_BATTERY_VOLTAGE_FILTER_COEFFICIENT;
     ui16_adc_battery_voltage_accumulated += ui16_adc_voltage;
 	ui16_adc_battery_voltage_filtered = ui16_adc_battery_voltage_accumulated >> READ_BATTERY_VOLTAGE_FILTER_COEFFICIENT;
@@ -2320,7 +2317,7 @@ static uint16_t pedal_torque_denormalize_for_display( uint16_t ui16_torque_norm)
 static void check_system(void)
 {
 // voltage cut-off warning msg
-	if(ui16_adc_voltage < ui16_adc_voltage_cut_off) {
+	if(ui16_adc_battery_voltage_filtered < ui16_adc_voltage_cut_off) {
 		ui8_voltage_cut_off_flag = 1;
 	}
 	else {
@@ -2691,10 +2688,202 @@ uint8_t get_torque_angle_index(uint8_t val) {
             }
         }
     }
-
     return 255; // Valeur intermédiaire non présente dans le tableau
 }
 
+#if GENERATE_LOG_DATA == (1)
+// **********************  log data to be read by a rp2040 logger via SWD
+/*
+ * Structure lue par le logger RP2040 via SWD (sans arreter le coeur).
+ * Taille : 48 octets = 12 mots de 32 bits (little-endian).
+ *   -> cote RP2040 : ARRAY_WORDS = 12, ARRAY_ADDR = 0x20003F00 (adresse fixe, hors .bss/.data)
+ *
+ * Le mot 0 (seq) est un compteur de sequence 32 bits :
+ *   impair = mise a jour en cours, pair = donnees coherentes. Echantillon n = seq / 2.
+ *
+ * Les valeurs sont stockees brutes (shifts + saturation seulement). La conversion en
+ * unites physiques (A, V, deg...) se fait cote PC avec les facteurs indiques ci-dessous.
+ * "A CONFIRMER" = unite deduite du nom de la variable, a verifier dans le firmware.
+ */
+typedef struct {
+    volatile uint32_t seq;                      /* compteur de sequence (voir ci-dessus)                    */
+
+    /* ---- 10 x uint16 ---- */
+    uint16_t adc_torque_filtered;      /* [pas ADC] couple pedalier filtre (N.m = calibration PC)  */  
+    uint16_t motor_speed_erps;         /* [eRPS] tr/min = v*15 (4 paires de poles)                 */
+    uint16_t battery_voltage_mv;       /* [mV] V = v/1000                                          */
+	uint16_t wheel_speed_x10;          /* [0,1 km/h] km/h = v/10                                   */
+    uint16_t imag2_max;                /* [pas ADC 12 bits] sqrt(Imag2) : amplitude crete du courant de phase, A = v*0.04 (1000 = 40 A) */
+    uint16_t mon_imag2_reg_max;        /* idem imag2_max (crete en regulation)                     */
+    uint16_t mon_imag2_filt_max;       /* idem imag2_max (crete du courant filtre)                 */
+    uint16_t mon_idc_max_15b;          /* [pas ADC 10 bits x 32] crete du courant batterie, A = v*0.005 (0,16 A par pas 10 bits) */
+    uint16_t lead_total_q8_8;          /* [360/65536 deg] deg = v*360/65536                        */
+    uint16_t error_current;            /* [2 mA] courant latche avec le code d'erreur (phase ou batterie selon le code), A = v/500, sature a 131 A ; 0 = pas de mesure */
+    /* ---- 24 x uint8 / int8 ---- */
+    uint8_t  pedal_torque_normalized;   /* [0..160] couple pedalier linearise et normalise          */
+    uint8_t  adc_battery_current_target;   /* [pas ADC 10 bits] A = v*0.16                         */
+	uint8_t  adc_battery_current_max;      /* idem                                                 */
+	uint8_t  adc_battery_current_filtered; /* idem                                                 */
+	uint8_t  duty_cycle_target;        /* [0..255 = 0..100 %] % = v*100/255                        */
+	uint8_t  duty_cycle_actual;        /* [0..255 = 0..100 %] (ui16_g_duty_cycle >> 8)             */
+	uint8_t  pedal_cadence_rpm;        /* [tr/min]                                                 */
+	uint8_t  throttle;                 /* [0..255 = 0..100 %] % = v*100/255                        */
+	uint8_t  assistance_1;             /* ui8_riding_mode_parameter, brut                          */
+	uint8_t  assistance_2;             /* ui8_hybrid_torque_parameter, brut                        */
+
+	uint8_t  riding_mode;              /* ui8_riding_mode, brut                                    */
+	uint8_t  throttle_virtual;         /* ui8_throttle_virtual, brut                               */
+	uint8_t  lead_base_total;          /* [360/65536 deg >> SH_LEAD_BASE] deg = v*2^SH_LEAD_BASE*360/65536 */
+	int8_t   lead_corr;                /* [360/65536 deg >> SH_LEAD_CORR, signe] deg = v*2^SH_LEAD_CORR*360/65536 */
+	uint8_t  fw_lead_offset;           /* [360/65536 deg >> SH_LEAD_FW] deg = v*2^SH_LEAD_FW*360/65536 (offset FW >= 0) */
+	int8_t   mon_corr_min;             /* idem lead_corr ; +127 / -128 = pas encore de mesure (MON_NONE) */
+	int8_t   mon_corr_max;             /* idem                                                     */
+	int8_t   mon_psi_min_x10;          /* [0,1 deg >> SH_PSI, signe] deg = v*2^SH_PSI/10 ; sature a +127 / -128 */
+	int8_t   mon_psi_max_x10;          /* idem                                                     */
+    uint8_t  current_protection_code;  /* code brut (donne la nature du courant de error_current_2mA) */
+
+	uint8_t  mon_debug_in_foc;         /* brut                                                     */
+    uint8_t  monitor_system_state;     /* brut                                                     */
+    uint8_t  mon_debug_in_motor_current; /* brut                                                   */
+    uint8_t  reserve_u8;               /* libre (ex. etats binaires frein/PAS/..., ou temperature) */
+} swd_log_t;
+
+/* Erreur de compilation si la taille n'est pas 48 octets (compatible C99) */
+typedef char swd_log_size_check[(sizeof(swd_log_t) == 48u) ? 1 : -1];
+
+/* Decalages a droite appliques avant saturation (le PC multiplie par 2^SH). A ajuster
+* selon la plage reelle observee : augmenter si la valeur sature, diminuer pour plus de precision. */
+#define SH_LEAD_BASE   5   /* 360/65536 deg >> 5 : 0,176 deg par pas, max 44,8 deg (base total max 35 deg) */
+#define SH_LEAD_FW     5   /* idem pour l'offset field weakening (>= 0) */
+#define SH_LEAD_CORR   4   /* >> 4 : 0,088 deg par pas, +-11,2 deg (correction max +-7 deg) */
+#define SH_PSI         1   /* psi en 0,2 deg par pas, +-25,4 deg */
+  
+static inline uint8_t  sat_u8 (uint32_t v) { return (v > 255u)   ? 255u   : (uint8_t)v;  }
+static inline uint16_t sat_u16(uint32_t v) { return (v > 65535u) ? 65535u : (uint16_t)v; }
+static inline int8_t   sat_s8 (int32_t v)  { return (v > 127) ? 127 : ((v < -128) ? -128 : (int8_t)v); }
+  
+// Variables defined in other files. Those of systick.c are NOT static any more.
+// If the compiler reports "conflicting types", remove the line : the type is already declared in a header.
+extern volatile uint32_t ui32_Imag2_max;          // motor.c
+extern volatile uint32_t ui32_mon_idc_max_15b;    // motor.c
+extern uint32_t mon_imag2_reg_max;                // systick.c
+extern uint32_t mon_imag2_filt_max;               // systick.c
+extern int32_t  fw_lead_offset_q8_8;              // systick.c
+extern int32_t  mon_corr_min;                     // systick.c
+extern int32_t  mon_corr_max;                     // systick.c
+extern int32_t  mon_psi_min_x10;                  // systick.c
+extern int32_t  mon_psi_max_x10;                  // systick.c
+  
+// Fixed RAM address, free : .bss ends at 0x200017D0 and .no_init is at 0x20003FFC (see the link map).
+// Must be the same value as ARRAY_ADDR in the rp2040 logger. Check the map after each build.
+#define SWD_LOG_ADDR 0x20003F00u
+#define g_swd_log ((volatile swd_log_t *)SWD_LOG_ADDR)
+
+// The area is outside .data/.bss/.no_init : its content is random after power on, so clear it once.
+__attribute__((constructor, used))
+void swd_log_init(void)  // this attribute force the execution immediately after reset.
+{
+    volatile uint32_t *p = (volatile uint32_t *) SWD_LOG_ADDR;
+    p[0] = 1u; // Impair : indique au RP2040 que la structure n'est pas encore prête
+    for (uint32_t i = 1; i < (sizeof(swd_log_t) / 4u); i++) {
+        p[i] = 0u;
+    }
+}
+
+
+// Latched error current converted in units of 2 mA (A = v / 500, max 131 A), whatever the unit of the raw value:
+//   phase codes   : raw = Imag2 (square of the amplitude, ADC counts^2), 1 count = CPROT_PHASE_A_PER_COUNT_X1000 / 1000 A (0.04 A)
+//                   -> isqrt(raw) * 0.04 A / 2 mA = isqrt(raw) * CPROT_PHASE_A_PER_COUNT_X1000 / 2
+//   battery codes : raw = battery current in 15 bits = 10-bit steps * 32, 1 step = CPROT_BATT_A_PER_STEP10_X100 / 100 A (0.16 A)
+//                   -> raw * 0.16 A / 32 / 2 mA = raw * CPROT_BATT_A_PER_STEP10_X100 * 5 / 32
+// The code and the raw value are read together with the interrupts masked (they are written together).
+static uint16_t error_current_to_2mA(uint8_t *p_code)
+{
+	uint32_t ui32_primask = __get_PRIMASK();
+	__disable_irq();
+	uint8_t  code = ui8_current_protection_code;
+	uint32_t raw  = ui32_error_current_raw;
+	__set_PRIMASK(ui32_primask);
+
+	*p_code = code;
+	switch (code) {
+		case CPROT_FATAL_PHASE_PEAK:
+		case CPROT_FATAL_PHASE_CRITICAL:
+		case CPROT_SOFT_PHASE_RMS:
+			return sat_u16((isqrt_u32(raw) * CPROT_PHASE_A_PER_COUNT_X1000) / 2u);
+		case CPROT_FATAL_BATT_OVERCURRENT:
+		case CPROT_FATAL_IDC_FAST:
+		case CPROT_SOFT_IDC_SLOW:
+			return sat_u16((raw * CPROT_BATT_A_PER_STEP10_X100 * 5u) >> 5);
+		default:
+			return 0;    // no code, or comparator (no measurement)
+	}
+}
+
+void fill_swd_data(void){
+
+	volatile swd_log_t *l = g_swd_log;
+	uint8_t code;
+	// Tant que l'initialisation avec le display n'est pas terminée, on maintient seq impair; so logger does not record the data
+	if (ui8_m_motor_init_state != MOTOR_INIT_OK) {
+		l->seq = 1u;
+		return;
+	}
+
+	// Au tout premier cycle valide, si seq vaut 1, on le remet à 0 pour que le ++ suivant le passe à 1 (impair) puis 2 (pair)
+	if (l->seq == 1u) {
+		l->seq = 0u;
+	}
+
+    l->seq++;                                              /* impair : mise a jour en cours (1, 3, 5...) */
+	__DMB();          // force compiler to keep the same sequence
+
+    /* ---- uint16 ---- */
+    l->adc_torque_filtered       = ui16_adc_torque_filtered;
+    l->motor_speed_erps          = ui16_motor_speed_erps;
+    l->battery_voltage_mv        = ui16_battery_voltage_filtered_x1000;
+    l->wheel_speed_x10           = ui16_wheel_speed_x10;
+    l->imag2_max                 = sat_u16(isqrt_u32(ui32_Imag2_max));
+    l->mon_imag2_reg_max         = sat_u16(isqrt_u32(mon_imag2_reg_max));
+    l->mon_imag2_filt_max        = sat_u16(isqrt_u32(mon_imag2_filt_max));
+
+    l->mon_idc_max_15b           = sat_u16(ui32_mon_idc_max_15b);
+    l->lead_total_q8_8           = ui16_lead_total_q8_8;
+
+    /* ---- uint8 / int8 ---- */
+	l->pedal_torque_normalized    = sat_u8 (ui16_adc_pedal_torque_delta);
+	l->adc_battery_current_target   = ui8_adc_battery_current_target;
+    l->adc_battery_current_max      = ui8_adc_battery_current_max;
+    l->adc_battery_current_filtered = ui8_adc_battery_current_filtered;
+    l->duty_cycle_target         = ui8_duty_cycle_target;
+    l->duty_cycle_actual         = (uint8_t)(ui16_g_duty_cycle >> 8);
+    l->pedal_cadence_rpm         = ui8_pedal_cadence_RPM;
+    l->throttle                  = ui8_throttle_adc_in;
+    l->assistance_1              = ui8_riding_mode_parameter;
+    l->assistance_2              = ui8_hybrid_torque_parameter;
+    
+	l->riding_mode               = ui8_riding_mode;
+	l->throttle_virtual          = ui8_throttle_virtual;
+    l->lead_base_total           = sat_u8 ((uint32_t)ui16_lead_base_total_q8_8 >> SH_LEAD_BASE);
+    l->lead_corr                 = sat_s8 (((int32_t)(int16_t)ui16_lead_corr_q8_8) >> SH_LEAD_CORR); /* signed value stored in a uint16 */
+    l->fw_lead_offset            = (fw_lead_offset_q8_8 > 0) ? sat_u8((uint32_t)fw_lead_offset_q8_8 >> SH_LEAD_FW) : 0u;
+    l->mon_corr_min              = sat_s8 (mon_corr_min >> SH_LEAD_CORR);
+    l->mon_corr_max              = sat_s8 (mon_corr_max >> SH_LEAD_CORR);
+    l->mon_psi_min_x10           = sat_s8 (mon_psi_min_x10 >> SH_PSI);
+    l->mon_psi_max_x10           = sat_s8 (mon_psi_max_x10 >> SH_PSI);
+	l->error_current             = error_current_to_2mA(&code);   /* code and current read together ; 1 unit = 2 mA*/ 
+
+	l->current_protection_code   = code;
+    l->mon_debug_in_foc          = ui8_mon_debug_in_foc;
+	l->monitor_system_state      = ui8_m_system_state;     /* same as tx byte 19 but without the soft overcurrent flag */
+    l->mon_debug_in_motor_current = ui8_mon_debug_in_motor_current;
+    l->reserve_u8                = 0;
+	
+	__DMB();
+    l->seq++;                                              /* pair : donnees coherentes (2, 4, 6...) */
+}
+
+#endif // logger
 
 void fillRxBuffer(void)
 {
@@ -2911,15 +3100,18 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// throttle value from ADC
 		ui8_tx_buffer[9] = (uint8_t)(ui16_adc_throttle >> 2);
 		// adjusted throttle value or temperature limit depending on user setup
-		if (ui8_optional_ADC_function == TEMPERATURE_CONTROL) {
-			// temperature value
-			ui8_tx_buffer[10] = (uint8_t) (ui16_motor_temperature_filtered_x10 / 10);
-		}
-		else {
-			// throttle value with offset removed and mapped to 255
-			ui8_tx_buffer[10] = ui8_throttle_adc_in;
-		}
-		
+		//if (ui8_optional_ADC_function == TEMPERATURE_CONTROL) {
+		//	// temperature value
+		//	ui8_tx_buffer[10] = (uint8_t) (ui16_motor_temperature_filtered_x10 / 10);
+		//}
+		//else {
+		//	// throttle value with offset removed and mapped to 255
+		//	ui8_tx_buffer[10] = ui8_throttle_adc_in;
+		//}
+
+		// throttle value with offset removed and mapped to 255
+		ui8_tx_buffer[10] = ui8_throttle_adc_in; // mstrens : added to replace previous if because temperature is not supported in TSDZ8
+
 		// ADC torque_sensor // changed by ms to use filtered value
 		ui8_tx_buffer[11] = (uint8_t) (ui16_adc_torque_filtered & 0xff);
 		// ADC torque_sensor (higher bits), this bits are shared with wheel speed bits
@@ -3058,23 +3250,23 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
 		}
 		*/
-		// startup boost
-		ui16_startup_boost_factor_array[0] = (uint16_t) ui8_rx_buffer[10] << 1;
-		ui8_startup_boost_cadence_step = ui8_rx_buffer[11];
+		// startup boost //  not used anymore because power mode use the same code as torque mode
+		//ui16_startup_boost_factor_array[0] = (uint16_t) ui8_rx_buffer[10] << 1;
+		ui8_startup_boost_cadence_step = ui8_rx_buffer[11]; // not used currently
 
-		for (ui8_i = 1; ui8_i < 120; ui8_i++) {
-			//ui16_temp = (ui16_startup_boost_factor_array[ui8_i - 1] * (uint16_t)ui8_startup_boost_cadence_step) >> 8;
-			//ui16_startup_boost_factor_array[ui8_i] = ui16_startup_boost_factor_array[ui8_i - 1] - ui16_temp;	
-			uint32_t ui32_temp = (((uint32_t) ui16_startup_boost_factor_array[ui8_i - 1]) << 8)
-				- ((uint32_t)(ui16_startup_boost_factor_array[ui8_i - 1]) * (uint32_t)ui8_startup_boost_cadence_step);
-			ui16_startup_boost_factor_array[ui8_i] = ui32_temp >> 8;
-		}
+		//for (ui8_i = 1; ui8_i < 120; ui8_i++) {
+		//	//ui16_temp = (ui16_startup_boost_factor_array[ui8_i - 1] * (uint16_t)ui8_startup_boost_cadence_step) >> 8;
+		//	//ui16_startup_boost_factor_array[ui8_i] = ui16_startup_boost_factor_array[ui8_i - 1] - ui16_temp;	
+		//	uint32_t ui32_temp = (((uint32_t) ui16_startup_boost_factor_array[ui8_i - 1]) << 8)
+		//		- ((uint32_t)(ui16_startup_boost_factor_array[ui8_i - 1]) * (uint32_t)ui8_startup_boost_cadence_step);
+		//	ui16_startup_boost_factor_array[ui8_i] = ui32_temp >> 8;
+		//}
 
 		// motor over temperature min value limit and throttle min
-		ui8_motor_temperature_min_value_to_limit = ui8_rx_buffer[12];
+		//ui8_motor_temperature_min_value_to_limit = ui8_rx_buffer[12]; // temperature not supported in this version
 		ui8_throttle_min = ui8_rx_buffer[12]; // added by mstrens
 		// motor over temperature max value limit and throttle max
-		ui8_motor_temperature_max_value_to_limit = ui8_rx_buffer[13];
+		//ui8_motor_temperature_max_value_to_limit = ui8_rx_buffer[13]; // temperature not supported in this version
 		ui8_throttle_max = ui8_rx_buffer[13]; // added by mstrens
 		
 		// motor acceleration adjustment
@@ -3249,6 +3441,8 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 // ********************* init  used only in VLCD5 version *****************************
 void ebike_app_init(void)
 {
+	swd_log_init(); // the log area is not in .bss/.data : clear it once after power on
+ 
 	// minimum value for these displays
 	if ((m_config.enable_vlcd6) || (m_config.enablec850) ){//#if ENABLE_VLCD6 || ENABLE_850C
 		if (ui8_delay_display_function < 70) {

@@ -25,7 +25,7 @@
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "0.3.6"      // 
+#define FIRMWARE_VERSION "0.3.7"      // 
 //#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)
 //#define SUB_CONFIGURATOR_VERSION 1    // is not used (just for reference)
 
@@ -54,6 +54,7 @@
 #define DEFAULT_RAMP_UP_INVERSE_TESTING     194     // min = 24(=100% accel), default= 194 (=0% accel)
 #define DEFAULT_RAMP_DOWN_INVERSE_TESTING   73     // min = 9 (=100%decel), default = 73 (=0% decel)
 
+#define GENERATE_LOG_DATA (1) // 1 = generate data for logger project in the upper part of RAM bank (!! do not enable ucprobe osciloscope in this case)
 
 // here the 2 modes; note TESTING_MODE = allow e.g. to find best global offset angle or to run at a fixed duty cycle
 #define NORMAL_RUNNING_MODE 0     // motor run as usual
@@ -63,7 +64,7 @@
 
 #define MY_ENABLED 1
 #define MY_DISABLED 0
-#define uCPROBE_GUI_OSCILLOSCOPE MY_DISABLED //MY_DISABLED // MY_ENABLED
+#define uCPROBE_GUI_OSCILLOSCOPE MY_DISABLED //MY_DISABLED // MY_ENABLED ; Do not enable logging when oscilloscope is enabled
 
 
 //#define APPLY_ENHANCED_POSITIONING (0) // 0 = do not apply; 1 = apply enhanced
@@ -73,9 +74,6 @@
 // those rules apply only when rotor rotation speed is fast enough otherwise we use "normal positioning"
 // Normal positionning means that extrapolation is based on each pattern change and on speed on last 360°
 
-//#define DYNAMIC_LEAD_ANGLE      (0)   // (0) no dynamic
-                                      // (1) dynamic based on Id and a PID + optimiser 
-                                      // (2) dynamic based on Idc and a optimiser (= esc) 
 
 #define USE_INT_LUT (1)      // (0) use unsigned LUT for sinus
                             // (1) use signed
@@ -102,7 +100,7 @@
 // wheel speed parameters
 #define OEM_WHEEL_SPEED_DIVISOR			384 // at 19 KHz
 
-#define PWM_CYCLES_SECOND			(64000000/(PWM_COUNTER_MAX*2)) // 19000 = 55.5us (PWM period) 18 Khz // for TSDZ2, it was 16000000
+#define PWM_CYCLES_SECOND			(64000000/(PWM_COUNTER_MAX*2)) // 19047 = 55.5us (PWM period) 18 Khz // for TSDZ2, it was 16000000
 
 /*---------------------------------------------------------
  NOTE: regarding duty cycle (PWM) ramping
@@ -154,10 +152,10 @@
 // note : with version O.2.X, this parameter is not used anymore because lead angle is dynamically optimised
 #define FOC_ANGLE_MULTIPLIER					26
 
-
 // cadence
 #define CADENCE_SENSOR_CALC_COUNTER_MIN                         (uint16_t)((uint32_t)PWM_CYCLES_SECOND*100U/446U)  // 3500 at 15.625KHz ; 4270 at 19kHz
-#define CADENCE_SENSOR_TICKS_COUNTER_MIN_AT_SPEED               (uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/558U)   // 280 at 15.625KHz ; 341 at 19 khz
+// Cadence timeout at high speed (40 km/h), expressed in PWM ticks (80 ms: 20 sensor cycles per pedal turn => cadence min about 37 rpm)
+#define CADENCE_SENSOR_TICKS_COUNTER_MIN_AT_SPEED               (uint16_t)((uint32_t)PWM_CYCLES_SECOND*80U/ 1000U)   // 1520 at 19 khz
 #define CADENCE_TICKS_STARTUP                                   (uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/25U)  // 7619 ui16_cadence_sensor_ticks value for startup. About 7-8 RPM (6250 at 15.625KHz)
 #define CADENCE_SENSOR_STANDARD_MODE_SCHMITT_TRIGGER_THRESHOLD  (uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/446U)   // 446 ; software based Schmitt trigger to stop motor jitter when at resolution limits (350 at 15.625KHz)
 

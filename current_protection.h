@@ -26,7 +26,7 @@
  * Notes
  *  1. Duty ramp down, at least 1 duty unit per ms. Filter of 32 PWM periods (about 1.7 ms). Limits the motor current.
  *  2. Duty ramp down; ramp up only when the current is below the target. The target never exceeds min(battery max of the display,
- *     power of the mode / Vbat, hardware max = 78 steps, 12.5 A). Only the regulation depends on the mode.
+ *     power of the mode / Vbat, hardware max CPROT_HW_BATT_CURRENT_MAX_FULL_X10/10= 21 A). Only the regulation depends on the mode.
  *  3. Filter of 256 PWM periods (about 13 ms). Action of the soft protections: duty reduced by about 1/64 per ms while the cause
  *     lasts, no ramp up during RAMP_UP_DELAY_TICKS (2000 ms), overcurrent flag on the display during this time.
  *  4. Threshold = max(115 % of the battery max of the display, battery max + 2 A). Same action as note 3.

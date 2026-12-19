@@ -45,9 +45,7 @@
 // Variable for keeping track of time 
 uint32_t ui32_last_controller_ms = 0;  // used to call a function every 25 ms (ebbike controller at 40Hz)
 // used to test capture of 3 phase current
-uint16_t last_foc_pid_ticks = 0;    // used to call a function every 10 msec (update foc pid angle at 100hz)
-uint16_t last_foc_optimiser_ticks = 0 ; // used to call a function every 200 msec (update of optimizer at 5 hz)
-
+uint32_t last_100hz_ticks = 0;    // used to call a function every 10 msec (update foc pid angle at 100hz)
 
 // maximum duty cycle
 //extern uint8_t ui8_pwm_duty_cycle_max; 
@@ -147,6 +145,12 @@ void jlink_print_system_state();
 
 
   
+static void delay_loop(uint32_t n) {
+    while (n > 0) {
+        __NOP();   // instruction que le compilateur doit conserver
+        n--;
+    }
+}
 
 //*******************************************************************************
 // Function Name: main
@@ -155,11 +159,12 @@ void jlink_print_system_state();
 int main(void)
 {
     cy_rslt_t result;
+    delay_loop(200000);
+    //uint32_t wait_time = 1200000;
+    //while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
+    //    wait_time--;
+    //}
 
-    uint32_t wait_time = 1200000;
-    while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
-        wait_time--;
-    }
     /* Initialize the device and board peripherals */
     // cybsp_init call init_cycfg_all() which call cycfg_config_init() (and empty cycfg_config_reservations()-
     // cycfg_config_init() call (empty init_cycfg_routing()) ,  init_cycfg_peripherals(), init_cycfg_pins()
@@ -257,10 +262,11 @@ int main(void)
     
     
     //XMC_WDT_Service();
-    wait_time = 120000; // on more delay before starting the IRQ
-    while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
-        wait_time--;
-    }
+    delay_loop(120000);
+    //wait_time = 120000; // on more delay before starting the IRQ
+    //while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
+    //    wait_time--;
+    //}
     //XMC_WDT_Service();
     
 
@@ -320,10 +326,11 @@ int main(void)
    
    
    //XMC_WDT_Service();
-    wait_time = 120000; // on more delay before starting the IRQ
-    while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
-        wait_time--;
-    }
+   delay_loop(120000);
+    //wait_time = 120000; // on more delay before starting the IRQ
+    //while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
+    //    wait_time--;
+    //}
     
    XMC_WDT_Start();
    XMC_WDT_Service();
@@ -351,53 +358,24 @@ int main(void)
         //}
                 
         uint32_t temp_ticks;
-        
-        //#if (DYNAMIC_LEAD_ANGLE == (1))
         temp_ticks = ui32_ms_counter; 
-        if ( (temp_ticks - last_foc_pid_ticks) > 10){ // 100hz : interval 10000 usec / 4usec = 2500 ticks
-            last_foc_pid_ticks = temp_ticks;
+        if ( (temp_ticks - last_100hz_ticks) >= 10){ // 100hz : 
+            last_100hz_ticks = temp_ticks;
             capture_3_phase_current_offset();
-            //update_foc_pid();  // this calculate a new FOC angle based on a PI and on the Id current
         }
-        //#endif
+        
 
         temp_ticks = ui32_ms_counter;
-        if ((temp_ticks - ui32_last_controller_ms)  > 25){ // 25 msec
+        if ((temp_ticks - ui32_last_controller_ms)  >= 25){ // 25 msec
            ui32_last_controller_ms = temp_ticks;
             ebike_app_controller();  // this performs some checks and update some variable every 25 msec
         }
-        
-        #if (DYNAMIC_LEAD_ANGLE == (1))
-        temp_ticks = ui32_ms_counter;
-        if ( (temp_ticks - last_foc_optimiser_ticks) > 1000){ // 200msec =  5 hz
-            last_foc_optimiser_ticks = temp_ticks;
-            SEGGER_RTT_printf(0, "i-%d\r\n", debug_iq_min);
-           
-            //RTT_LOG("i-", NULL, irq0_min);
-            //RTT_LOG(" i+", NULL, irq0_max);
-            //RTT_LOG(" d-", NULL, debug_id_min);
-            //RTT_LOG(" d+", NULL, debug_id_max);
-            //RTT_LOG(" q-", NULL, debug_iq_min);
-            //RTT_LOG(" q+", "\r\n", debug_iq_max);
-            
-            //debug_iq_min = 0;
-            //debug_id_min = 0;
-            //debug_iq_max = 0;
-            //debug_id_max = 0;
-            //irq0_min = 0XFFFF;
-            //irq1_min = 0xFFFF;
-            //irq0_max = 0;
-            //irq1_max = 0;
-            //update_foc_optimiser();  // this performs some checks and update some variable every 25 msec
-        }
-        #endif        
-        
+                
         #if (uCPROBE_GUI_OSCILLOSCOPE == MY_ENABLED)
         //ProbeScope_Sampling(); // this should be moved e.g. in a interrupt that run faster
         #endif
         
 
-        
         #if (DEBUG_ON_JLINK == 1)
         static uint32_t last_print_ms = 0;
         temp_ticks = ui32_ms_counter;

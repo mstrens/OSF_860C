@@ -38,8 +38,7 @@
 #define NB_SECTORS      6
 #define MOTOR_POLE_PAIRS          4UL      // nombre de paires de pôles moteur
 
-#define PWM_HZ          19000u
-#define PLL_HZ          1000u
+#define PWM_HZ          ((uint32_t)PWM_CYCLES_SECOND) // real PWM frequency (main.h) = 19047hz
 #define HALL_TIMEOUT_MS (50U)  // millis sec
 
 /* timeout exprimé en nombre de ticks PWM (arrondi vers le haut) */
@@ -61,7 +60,8 @@
 #define SPEED_FRAC_BITS       (16)
 #define MAX_ANGLE_BETWEEN_HALL_Q8_24 (uint32_t)((DEG_TO_Q8_8(70)) << SPEED_FRAC_BITS)
 #define INTEGRATOR_MAX_Q8_19  (1500 << 11) // we shift by 11 to multiply by 2048 because KI is in Q11
-#define INTEGRATOR_MIN_Q8_19  (-1500 << 11)
+#define INTEGRATOR_MIN_Q8_19  (-(1500L << 11))
+
 #define MAX_SPEED_Q8_24  (400000 * 256)
 
 #define MIN_SPEED_Q8_16  (0)
@@ -173,6 +173,7 @@ static const int16_t i16_LUT_SINUS[256] = {
 };
 */
 
+/* this table is not used. ISR checks the compare PWM values to exclude the most critical phase
 // this table says which phases are best read by ADC to have a larger window at mid point
 // 1 = phase U and V ; 2 = phase U and W ; 3 = phase V and W
 // this table is specific for lut sinus with sin(x) + 1/6 sin(3x)
@@ -194,6 +195,7 @@ static const uint8_t ui8_LUT_SECTOR_CASE[256] = {
     2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
     2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
 };
+*/
 
 uint16_t ui16_base_sector_q8_8[NB_SECTORS]   = { // values are ovewritten at the end of hall calibration
     24<<8,  // 1 -> 24 * 360 / 256 degré
@@ -634,7 +636,7 @@ __RAM_FUNC void POSIF0_0_IRQHandler(){
 }
 
 // +++++++++++++    to calibrate ++++++++++++++++
-uint8_t hall_calib_state = HALL_TO_CALIBRATE;
+volatile uint8_t hall_calib_state = HALL_TO_CALIBRATE;
 uint32_t hall_cal_sum[6];
 uint16_t hall_cal_count[6];
 uint16_t hall_cal_total_count;
@@ -844,8 +846,6 @@ uint16_t g_pll_phase_q8_8 = 0; // is best position
 // for field weakening (used in systick.c)
 extern volatile uint8_t ui8_fw_reset_request;   
 
-volatile uint32_t debug_us_2_fronts = 0;
-volatile uint32_t debug_angle_2_fronts = 0;
 // ************************************** begin of IRQ *************************
 // *************** irq 0 of ccu8   
 //   it takes between 5 and 18 usec (so less than 26 usec)
@@ -941,9 +941,6 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         ui16_prev_base_angle_q8_8 = ui16_curr_base_angle_q8_8;
         valid_prev_hall_ticks = true; // flag that says that we have a valid ticks
         
-        // for debug
-        debug_us_2_fronts = ui16_us_between_2_hall_fronts;
-        debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
         // check if hall calibration is required
         // speed is reliable only after 10 valid transitions without timeout (so no wrap of the 16 bits timer) and with a measured duration
         bool calib_speed_ok = (pll.hall_transition_count >= 10) && (ui16_us_between_2_hall_fronts != 0)
@@ -1270,10 +1267,12 @@ uint16_t torque_sync_max_ticks = TORQUE_SYNC_MAX_TICKS ;
 
 
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
+    ui16_g_duty_cycle = 0; // also done in ISR0, but ISR0 can be lost when it preempts a read-modify-write of SysTick
     motor_just_starting = true;
     // for debugging count the number of restart
     static volatile uint8_t debug_motor_enable_cnt = 0;
     static volatile uint8_t debug_motor_sync_fail_cnt = 0;
+    static volatile uint8_t debug_motor_start_fail_cnt = 0; 
     
     debug_motor_enable_cnt++;
     vadc_flush_and_reload_queues();       // IRQ actives : sa durée n'a pas d'importance
@@ -1330,155 +1329,13 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
         __set_PRIMASK(primask);
         retry_start_counter--;
     }
-}
 
-/*
-#define DEBUG_VADC_QUEUE (1) // should be always 1 if this reduce the noise.
-void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;
-
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-
-    #if (DEBUG_VADC_QUEUE == (1))
-    // 1) Vider les files G0 et G1 et annuler toute conversion en attente (FLUSH + CEV)
-    VADC_G1->QMR0 = (VADC_G1->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
-    VADC_G0->QMR0 = (VADC_G0->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
-
-    // 2) Recharger les 3 entrées de la file esclave G0 (I2=ch0, I4=ch1, Torque=ch7)
-    // IMPORTANT : ne PAS activer ENGT sur G0 car G0 est esclave synchrone de G1
-    VADC_G0->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G0->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G0->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-
-    // 3) Recharger les 4 entrées de la file maître G1 (I1=ch0 avec EXT, I3=ch1, Pot=ch7, Vdc=ch6)
-    VADC_G1->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk | VADC_G_QINR0_EXTR_Msk;
-    VADC_G1->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G1->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G1->QINR0 = (6U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-
-    // 4) Réactiver le gating UNIQUEMENT sur le maître G1 (jamais sur l'esclave G0)
-    VADC_G1->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
-    #endif
-
-    // 5) Démarrage synchrone des 4 timers CCU80 (le 1er trigger SR3 arrivera 26 us plus tard)
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-
-    __set_PRIMASK(primask);
-
-    uint32_t retry_start_counter = 10;
-    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
-        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-        retry_start_counter--;
+    if (!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) { // start failed (or stopped by a protection)
+        ui8_motor_enabled = 0;
+        motor_disable_pwm();  // keep the 3 timers in the same state
+        debug_motor_start_fail_cnt++; // static volatile uint8_t, declared like the other debug counters
     }
 }
-*/
-
-/*
-void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;
-
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-
-    #if (DEBUG_VADC_QUEUE == (1))
-    // 1) Vider les files G0 et G1 et annuler toute conversion en attente (FLUSH + CEV)
-    VADC_G1->QMR0 = (VADC_G1->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
-    VADC_G0->QMR0 = (VADC_G0->QMR0 & ~VADC_G_QMR0_ENGT_Msk) | VADC_G_QMR0_FLUSH_Msk | VADC_G_QMR0_CEV_Msk;
-
-    // 2) Recharger les 3 entrées de la file esclave G0 (I2=ch0, I4=ch1, Torque=ch7)
-    VADC_G0->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G0->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G0->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-
-    // 3) Recharger les 4 entrées de la file maître G1 (I1=ch0 avec EXT, I3=ch1, Pot=ch7, Vdc=ch6)
-    VADC_G1->QINR0 = (0U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk | VADC_G_QINR0_EXTR_Msk;
-    VADC_G1->QINR0 = (1U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G1->QINR0 = (7U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-    VADC_G1->QINR0 = (6U << VADC_G_QINR0_REQCHNR_Pos) | VADC_G_QINR0_RF_Msk;
-
-    // 4) Réactiver le gating des deux files (ENGT = 1 : conversion autorisée sur trigger)
-    VADC_G0->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
-    VADC_G1->QMR0 |= (1U << VADC_G_QMR0_ENGT_Pos);
-    #endif
-
-    // 5) Démarrage synchrone des 4 timers CCU80 (le 1er trigger SR3 arrivera 26 us plus tard)
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-
-    __set_PRIMASK(primask);
-
-    uint32_t retry_start_counter = 10;
-    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
-        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-        retry_start_counter--;
-    }
-}
-*/
-
-
-/* test avec resynchronisation que ne donne pas de résulat
-void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;
-
-    // 1) Attente non bloquante pour les IRQ (~20 us max) jusqu'à entrer dans la fenêtre calme
-    uint32_t timeout = 2000U;
-    static uint16_t torque_ticks;
-    do {
-        torque_ticks = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
-    } while (((torque_ticks < torque_sync_min_ticks) || (torque_ticks > torque_sync_max_ticks)) && (--timeout > 0U));
-
-    // 2) Masquage des IRQ uniquement pour l'instant critique du déclenchement (< 0.5 us)
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    torque_ticks = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-    __set_PRIMASK(primask);
-
-    #if (DEBUG_TORQUE_PHASE == (1))
-    debug_torque_phase_at_start = torque_ticks;
-    #endif
-
-    // 3) Vérification du démarrage des slices CCU80 avec compteur de diagnostic
-    uint32_t retry_start_counter = 10;
-    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0U)) {
-        debug_pwm_start_retry_cnt++;
-        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-        retry_start_counter--;
-    }
-}
-*/
-
-/* ancien code dans lequel il n'y avait pas de synchronisation du redémarrage des timers CCU8 avec le timer du capteur de couple
-void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;
-
-    #if (DEBUG_TORQUE_PHASE == (1))
-    // Capture atomique de la phase du timer couple juste avant le front GSC80 (qui remet les 4 CCU8 à 0)
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    debug_torque_phase_at_start = XMC_CCU4_SLICE_GetTimerValue(PWM_TORQUE_TIMER_HW);
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-    __set_PRIMASK(primask);
-    #else
-    // Enable Global Start Control CCU80 in a synchronized way
-    XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-    XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-    #endif
-
-    uint32_t retry_start_counter = 10;
-    while ((!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) && (retry_start_counter > 0)){ // to be sure it is running
-        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
-        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
-    }
-}
-*/
 
 void motor_disable_pwm(void) {
     // we stop and clear the 3 timers that control motor PWM
@@ -1588,6 +1445,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
         debug_phase_hall_acc_q8_24 = pll.ui32_phase_acc_q8_24 ;
         debug_pll_timeout_cnt++;
         #endif
+        g_pll_phase_q8_8 = hall_center_q8_8;
         return;
     }
     
@@ -1874,20 +1732,23 @@ inline uint16_t pll_get_angle_q8_8(void) { return g_pll_phase_q8_8; }
 
 // rpm
 uint32_t pll_get_rpm(void){
-    #define PLL_SPTEP_TO_RPM ((uint32_t)4453)                 
-    return (((pll.ui32_hall_step_q8_24 >> 10) * PLL_SPTEP_TO_RPM) >> 16);
+    #define PLL_SPTEP_TO_RPM ((uint32_t)4453)
+    uint32_t ui32_step = *(volatile uint32_t *)&pll.ui32_hall_step_q8_24;                
+    return (((ui32_step >> 10) * PLL_SPTEP_TO_RPM) >> 16);
 }
 
 // erps = pll.speed_q8_24 >> 8  * 6 * PWM_HZ / (1<<24); Num exceed 1<<31, so we split 24 in 2 part 6 + 18
 inline uint16_t pll_get_erps(void){
     #define PLL_STEP_TO_ERPS ((uint32_t)1187) 
-    return (uint16_t)(( (pll.ui32_hall_step_q8_24 >> 12) * PLL_STEP_TO_ERPS) >> 16);
+    uint32_t ui32_step = *(volatile uint32_t *)&pll.ui32_hall_step_q8_24;
+    return (uint16_t)(( (ui32_step >> 12) * PLL_STEP_TO_ERPS) >> 16);
 }
 
 // velocity is in Q8.8 X1024
 uint32_t pll_get_velocity(void){
     #define PLL_STEP_TO_VELOCITY ((uint32_t)4981) 
-    return (uint32_t) (((pll.ui32_hall_step_q8_24 >> 8) * PLL_STEP_TO_VELOCITY) >> 16) ; // *4891 / 65536 = 0,076 to get velocity units
+    uint32_t ui32_step = *(volatile uint32_t *)&pll.ui32_hall_step_q8_24;
+    return (uint32_t) (((ui32_step >> 8) * PLL_STEP_TO_VELOCITY) >> 16) ; // *4891 / 65536 = 0,076 to get velocity units
 }
 
 

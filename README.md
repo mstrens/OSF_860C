@@ -123,8 +123,8 @@ Recommended keeping disabled if you do not have brake sensors installed.
 CAUTION: By enabling the BOOST function at the same time, the effect increases! This can 
 cause greater transmission stress.Typical value = 10
 * Coast brake : enable/disable : not used for TSDZ8
-* Coast brake ADC : this field is "re-used" in order to let you select one data to be displayed. This data would be displayed in the  field named "FOC" on "Technical" menu. 
-* Torque angle adj : this field is also "re-used" in order to let you select one data to be displayed. This data would be displayed in the field named "motor current" being part of the variables in the main 3 screens.  
+* Coast brake ADC : this field is "re-used" in order to let you select one data to be displayed. This data would be displayed in the  field named "Motor current" being part of the variables in the main 3 screens. 
+* Torque angle adj : this field is also "re-used" in order to let you select one data to be displayed. This data would be displayed in the field named "FOC" on "Technical" menu.  
 Those 2 last options can be useful to check overcurrent issues and Lead angle tuning. See developper section (below to know the possible codes and their meaning)
 
 
@@ -180,7 +180,9 @@ Notes:
 
 * In previous versions, security overcurrent checks were performed using the minimum of the battery current (defined in battery menu) and of the current based on a power (motor or street mode). Now, overcurrent checks are only performed on values hardcoded in the firmware and are based on the maximum values known for TSDZ8. The values defined in the display for the battery and in motor power and in street mode motor power limit are still used but only for current (= power) regulation and not anymore for security checks. If you get overcurrent issues, it is possible to see the know the reason because detailed codes and the different current measurements can be displayed in the field "motor current" (on main screen) or in FOC (in "technical" screen). For mor info about this, see below the developper section.
 
-* There are 2 types of overcurrent errors:  SOFT and FATAL. Both are displayed on the bottom line of the display as "overcurrent" but while FATAL are permanent and require a power off/on to reset, the SOFT errors reduce automacally the assisatnce for 2 seconds and does not require a power off/on. When a soft error resume, it is still possible to look at the reason because the code and the max current values remains and can be retreived on the display (see developper section)
+* There are 2 types of overcurrent errors:  SOFT and FATAL. Both are displayed on the bottom line of the display as "overcurrent" but while FATAL are permanent and require a power off/on to reset, the SOFT errors reduce automacally the assisatnce for 2 seconds and does not require a power off/on. When a soft error resume, it is still possible to look at the reason because the code and the max current values remains and can be retreived on the display (see monitoring section)
+
+* Currently OSF for TSDZ8 does not support a temperature sensor reducing the power when temperature is too high. Still you can always insert an ON/OFF temperature switch on the brake cable/connector.
 
 # IMPORTANT NOTES
 * Installing this firmware will void your warranty of the TSDZ8 mid drive.
@@ -190,7 +192,7 @@ Notes:
 * Please be aware of your surroundings and maintain a safe riding style.
 
 
-# Developper
+# 6 Developper
 
 If you want, you can look at the software and modify it.
 
@@ -239,9 +241,18 @@ Note: if you compile the firmware yourself, the generated hex file to upload is 
 folder "test_gpio_in/build/tsdz8_for_GPIO_TEST/Debug" or in "test_gpio_in/build/last_config" (depending if you use the menu Run/start debugging or the menu Terminal/Run build task)
 
 
-# Data monitoring
+# 7 Data monitoring
 
-To analyse potential/real issues, it is possible to get some data on the display. On top of the usual data (speed, power, current, ...) you can select up to 2 data from the list below. It requires to put, in the display, their Id (5...25) in field torque angle adj and/or coaster brake ADC (see section 5.2)
+To analyse potential/real issues, it is possible to get some data on the display. On top of the usual data (speed, power, current, ...) you can select up to 2 data from the list below. It requires to put, in the display, their Id (5...27) in field torque angle adj and/or coaster brake ADC (see section 5.2)
+
+
+To get a data in Motor current, you must fill the data Id in coaster brake adc.
+To get a data in FOC, you must fill the data Id in  torque angle adj.
+Both are in the menu "Torque sensor"
+
+If you got overcurrent error, you can e.g. use Id 25 and 26 to identify the reason and the current value (%) when error occured.
+You can also further look at the max values of different types of current being measured.
+You can reset most of those fields with a long press on "+" on the display (= light ON / OFF).
 
 Here the list of field that can be transmitted 
 
@@ -281,7 +292,7 @@ Here the list of field that can be transmitted
 *   The meaning of values in MON_ERROR_CODE is documented in file current_protection.h
 *   MON_ERROR_CURRENT captures (latch) the current associated to MON_ERROR_CODE. 
 *   Using an Id outside the list will display 51.0 in motor current and 254 in FOC (= out of range).
-*   MON_DEBUG : foressen for live debugging of 2 free field without usinc uc scope tool: will display ui8_debug_in_foc in FOC (on technical screen) and ui8_mon_debug_in_motor_current in  "motor current" (on main screen)
+*   MON_DEBUG : foressen for live debugging of 2 free fields without usinc uc scope tool: will display ui8_debug_in_foc in FOC (on technical screen) and ui8_mon_debug_in_motor_current in  "motor current" (on main screen)
 *   Reset :  the max/min values and most of the error flags can be reset turning the light ON or OFF (long press on + with 860C display)
 
 
@@ -297,4 +308,4 @@ Note 1: Meaning of the bit flags in MON_ERRO_FLAGS
 | 4 | `if (fault_idc_fast \|\| fault_comparator \|\| (ui8_current_protection_code == CPROT_FATAL_BATT_OVERCURRENT)) f \|= 16;` | fatal battery |
 | 5 | `if (fault_phase_current_peak) f \|= 32;` | fatal phase |
 
-This field can be usefull to see if several type of overcurrent occured.
+This field can be usefull to see if several types of overcurrent occured.
