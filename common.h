@@ -29,11 +29,12 @@
 #define TORQUE_SENSOR_CALIBRATION_MODE            8								   
 #define MOTOR_CALIBRATION_MODE                    8 // only in 860C version
 
-// walk assist
-#define WALK_ASSIST_THRESHOLD_SPEED_X10           70  // 80 -> 8.0 kph, this is the maximum speed limit from which walk assist can be activated
+// walk assist & cruise thresholds (fixed for 860C, configurable via Flash for VLCD5)
+#ifndef USE_TSDZ8_VLCD5_VERSION
+#define WALK_ASSIST_THRESHOLD_SPEED_X10           70 // 80 -> 8.0 kph, this is the maximum speed limit from which walk assist can be activated
+#define CRUISE_THRESHOLD_SPEED_X10                90 // 90 -> 9.0 kph, this is the minimum speed limit from which cruise can be activated
+#endif
 
-// cruise
-#define CRUISE_THRESHOLD_SPEED_X10                90  // 90 -> 9.0 kph, this is the minimum speed limit from which cruise can be activated
 
 // optional ADC function
 #define NOT_IN_USE                                0

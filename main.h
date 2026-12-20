@@ -22,13 +22,14 @@
 #define _MAIN_H_
 
 //#include "config.h"
+// Uncomment the line below to compile for VLCD5 / VLCD6 / XH18 / EKD01 displays
+// Leave commented to compile for 860C display
+// #define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
+
 #include "common.h"
 #include "current_protection.h"
                                    
-#define FIRMWARE_VERSION "0.3.7"      // 
-//#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)
-//#define SUB_CONFIGURATOR_VERSION 1    // is not used (just for reference)
-
+#define FIRMWARE_VERSION "0.4.1"      // 0.4 = unified
 
 // here some parameters for testing/debugging
 #define DEBUG_ON_JLINK         (0)  // when 1, messages are generated on jlink; best is to connect only 3 wires (grnd + SWO and S???)
@@ -383,196 +384,88 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // for oem display
 
+
 #ifdef USE_TSDZ8_VLCD5_VERSION
-// next was in TSDZ8 VLCD5 version but not in 860C version
 
-// to be checked come from TSDZ8 vlcd5 version
-// UART
-#define UART_RX_BUFFER_LEN   		7
-#define RX_CHECK_CODE				(UART_RX_BUFFER_LEN - 1)															
-#define UART_TX_BUFFER_LEN			9
-#define TX_CHECK_CODE				(UART_TX_BUFFER_LEN - 1)
-#define TX_STX						0x43
-#define RX_STX						0x59
+#include "config_tsdz8.h"
 
-// parameters for display data
-#define MILES						1
+#define MAIN_CONFIGURATOR_VERSION               6
+#define SUB_CONFIGURATOR_VERSION                0
 
-#define DATA_INDEX_ARRAY_DIM		6
+// Flash storage addresses
+#define ADDRESS_OF_M_CONFIG_FLASH               0x1000F000U
+#define ADDRESS_OF_M_CONFIGURATION_VARIABLES    0x1000FF00U
+#define VERSION_OF_M_CONFIGURATION_VARIABLES    0xAAEEU   // in previous version it was AADD. Changed to force a reload of default config
 
-/*
-// delay lights function (0.1 sec)
-#define DELAY_LIGHTS_ON				 	DELAY_MENU_ON    // 5sec
+// UART VLCD5 protocol
+#define UART_RX_BUFFER_LEN                      7
+#define RX_CHECK_CODE                           (UART_RX_BUFFER_LEN - 1)
+#define UART_TX_BUFFER_LEN                      9
+#define TX_CHECK_CODE                           (UART_TX_BUFFER_LEN - 1)
+#define TX_STX                                  0x43
+#define RX_STX                                  0x59
 
-// delay function status (0.1 sec)
-#define DELAY_FUNCTION_STATUS			        (uint8_t) (DELAY_MENU_ON / 2)  //2,5 sec
-*/
-// delay torque sensor calibration (0.1 sec)
-#define DELAY_DISPLAY_TORQUE_CALIBRATION		250  // 25 sec
+// Display & Menu constants
+#define MILES                                   1
+#define DATA_INDEX_ARRAY_DIM                    6
+#define DELAY_DISPLAY_TORQUE_CALIBRATION        250
+#define FUNCTION_STATUS_OFF                     1
+#define FUNCTION_STATUS_ON                      (uint8_t)(100 + DISPLAY_STATUS_OFFSET)
+#define DISPLAY_STATUS_OFFSET                   5
 
-// display function status
-#define FUNCTION_STATUS_OFF				1
-#define FUNCTION_STATUS_ON				(uint8_t) (100 + DISPLAY_STATUS_OFFSET)
-#define DISPLAY_STATUS_OFFSET			5
+// Assist levels
+#define OFF                                     0
+#define ECO                                     1
+#define TOUR                                    2
+#define SPORT                                   3
+#define TURBO                                   4
 
-// assist level 
-#define OFF						    0
-#define ECO						    1
-#define TOUR						2
-#define SPORT						3
-#define TURBO						4
+#define ASSIST_PEDAL_LEVEL0                     0x10
+#define ASSIST_PEDAL_LEVEL01                    0x80
+#define ASSIST_PEDAL_LEVEL1                     0x40
+#define ASSIST_PEDAL_LEVEL2                     0x02
+#define ASSIST_PEDAL_LEVEL3                     0x04
+#define ASSIST_PEDAL_LEVEL4                     0x08
+#define ASSIST_PEDAL_LEVEL5                     0x80
 
-// assist pedal level mask
-#define ASSIST_PEDAL_LEVEL0				0x10
-#define ASSIST_PEDAL_LEVEL01			0x80
-#define ASSIST_PEDAL_LEVEL1				0x40
-#define ASSIST_PEDAL_LEVEL2				0x02
-#define ASSIST_PEDAL_LEVEL3				0x04
-#define ASSIST_PEDAL_LEVEL4				0x08
+#define BEFORE_ECO                              1
+#define AFTER_TURBO                             2
 
-//#define ASSIST_PEDAL_LEVEL01_PERCENT			60 // is not used in the code
+#define OFFROAD_MODE                            0
+#define STREET_MODE                             1
 
-// assist mode
-#define OFFROAD_MODE				0
-#define STREET_MODE					1
+// OEM display codes
+#define CLEAR_DISPLAY                           0
+#define NO_FUNCTION                             0
+#define NO_FAULT                                0
+#define NO_ERROR                                0
 
-// oem display fault & function code
-#define CLEAR_DISPLAY				0
-#define NO_FUNCTION					0
-#define NO_FAULT					0
-#define NO_ERROR                    0 
+// Throttle modes
+#define DISABLED                                0
+#define PEDALING                                1
+#define W_O_P_6KM_H_ONLY                        2
+#define W_O_P_6KM_H_AND_PEDALING                3
+#define UNCONDITIONAL                           4
 
-#define ERROR_OVERVOLTAGE				1 // E01 (E06 blinking for XH18)
-#define ERROR_TORQUE_SENSOR            	2 // E02
-#define ERROR_CADENCE_SENSOR		    3 // E03
-#define ERROR_MOTOR_BLOCKED            	4 // E04
-#define ERROR_THROTTLE					5 // E05 (E03 blinking for XH18)
-#define ERROR_OVERTEMPERATURE			6 // E06  
-#define ERROR_BATTERY_OVERCURRENT      	7 // E07 (E04 blinking for XH18)
-#define ERROR_SPEED_SENSOR				8 // E08
-#define ERROR_WRITE_EEPROM  			9 // E09 shared (E08 blinking for XH18)
-#define ERROR_MOTOR_CHECK              	9 // E09 shared (E08 blinking for XH18)
+// Battery & SOC constants
+#define DIFFERENCE_CUT_OFF_SHUTDOWN_8_BIT       26
+#define BATTERY_SOC                             0
+#define BATTERY_SOC_PERCENT_THRESHOLD_X10       150
+#define SOC_CALC_AUTO                           0
+#define SOC_CALC_WH                             1
+#define SOC_CALC_VOLTS                          2
 
-/* // this has been changed in ebike_app.c because it was used only one one place
-// optional ADC function
-#if ENABLE_TEMPERATURE_LIMIT && ENABLE_THROTTLE
-#define OPTIONAL_ADC_FUNCTION                 		NOT_IN_USE
-#elif ENABLE_TEMPERATURE_LIMIT
-#define OPTIONAL_ADC_FUNCTION                 		TEMPERATURE_CONTROL
-#elif ENABLE_THROTTLE && ENABLE_BRAKE_SENSOR
-#define OPTIONAL_ADC_FUNCTION                 		THROTTLE_CONTROL
-#else
-#define OPTIONAL_ADC_FUNCTION                 		NOT_IN_USE
-#endif
-*/
-// temperature sensor type
-#define LM35						0
-#define TMP36						1
+// Thresholds from Flash config
+#define WALK_ASSIST_THRESHOLD_SPEED_X10         (m_config.walk_assist_threshold_speed_x10)
+#define WALK_ASSIST_THRESHOLD_SPEED             (m_config.walk_assist_threshold_speed_x10 / 10)
+#define CRUISE_THRESHOLD_SPEED_X10              (c_CRUISE_THRESHOLD_SPEED_X10)
 
-// throttle mode
-#define DISABLED					0
-#define PEDALING					1
-#define W_O_P_6KM_H_ONLY			2
-#define W_O_P_6KM_H_AND_PEDALING    3
-#define UNCONDITIONAL				4
+// Misc OEM constants
+#define ODOMETER_COMPENSATION                   0
+#define ZERO_ODOMETER_COMPENSATION              100000000
+#define ASSISTANCE_WITH_ERROR_ENABLED           0
+#define AVAILABLE_FOR_FUTURE_USE                0
 
-// wheel perimeter ; it seems this is not used
-// #define WHEEL_PERIMETER_0				(uint8_t) (WHEEL_PERIMETER & 0x00FF)
-// #define WHEEL_PERIMETER_1				(uint8_t) ((WHEEL_PERIMETER >> 8) & 0x00FF)
+#endif /* USE_TSDZ8_VLCD5_VERSION */
 
-// BATTERY PARAMETER
-// battery low voltage cut off
-// #define BATTERY_LOW_VOLTAGE_CUT_OFF_X10_0		(uint8_t) ((uint16_t)(BATTERY_LOW_VOLTAGE_CUT_OFF * 10) & 0x00FF)
-// #define BATTERY_LOW_VOLTAGE_CUT_OFF_X10_1		(uint8_t) (((uint16_t)(BATTERY_LOW_VOLTAGE_CUT_OFF * 10) >> 8) & 0x00FF)
-// battery voltage to be subtracted from the cut-off 8bit
-#define DIFFERENCE_CUT_OFF_SHUTDOWN_8_BIT		26
-// battery voltage for saving battery capacity at shutdown
-// #define BATTERY_VOLTAGE_SHUTDOWN_8_BIT			(uint8_t) ((uint16_t)(BATTERY_LOW_VOLTAGE_CUT_OFF * 250 / BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000)) - ((uint16_t) DIFFERENCE_CUT_OFF_SHUTDOWN_8_BIT)
-// #define BATTERY_VOLTAGE_SHUTDOWN_10_BIT			(uint16_t) (BATTERY_VOLTAGE_SHUTDOWN_8_BIT << 2)
-// battery voltage reset SOC percentage
-// #define BATTERY_VOLTAGE_RESET_SOC_PERCENT_X10   (uint16_t)((float)LI_ION_CELL_RESET_SOC_PERCENT * (float)(BATTERY_CELLS_NUMBER * 10))
-//battery SOC eeprom value saved (8 bit)
-#define BATTERY_SOC					0
-// battery SOC % threshold x10 (volts calc)
-#define BATTERY_SOC_PERCENT_THRESHOLD_X10		150
-/*
-// cell bars
-#if ENABLE_VLCD6 || ENABLE_XH18
-#define LI_ION_CELL_VOLTS_6_X100		(uint16_t)((float)LI_ION_CELL_OVERVOLT * 100)
-#define LI_ION_CELL_VOLTS_5_X100		(uint16_t)((float)LI_ION_CELL_RESET_SOC_PERCENT * 100)
-#define LI_ION_CELL_VOLTS_4_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_FULL * 100)
-#define LI_ION_CELL_VOLTS_3_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_3_OF_4 * 100)
-#define LI_ION_CELL_VOLTS_2_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_2_OF_4 * 100)
-#define LI_ION_CELL_VOLTS_1_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_1_OF_4 * 100)
-#define LI_ION_CELL_VOLTS_0_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_EMPTY * 100)
-#define BATTERY_SOC_VOLTS_6_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_OVERVOLT * 10))
-#define BATTERY_SOC_VOLTS_5_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_RESET_SOC_PERCENT * 10))
-#define BATTERY_SOC_VOLTS_4_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_FULL * 10))
-#define BATTERY_SOC_VOLTS_3_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_3_OF_4 * 10))
-#define BATTERY_SOC_VOLTS_2_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_2_OF_4 * 10))
-#define BATTERY_SOC_VOLTS_1_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_1_OF_4 * 10))
-#define BATTERY_SOC_VOLTS_0_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_EMPTY * 10))
-#else // ENABLE_VLCD5 or 850C
-#define LI_ION_CELL_VOLTS_8_X100		(uint16_t)((float)LI_ION_CELL_OVERVOLT * 100)
-#define LI_ION_CELL_VOLTS_7_X100		(uint16_t)((float)LI_ION_CELL_RESET_SOC_PERCENT * 100)
-#define LI_ION_CELL_VOLTS_6_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_FULL * 100)
-#define LI_ION_CELL_VOLTS_5_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_5_OF_6 * 100)
-#define LI_ION_CELL_VOLTS_4_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_4_OF_6 * 100)
-#define LI_ION_CELL_VOLTS_3_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_3_OF_6 * 100)
-#define LI_ION_CELL_VOLTS_2_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_2_OF_6 * 100)
-#define LI_ION_CELL_VOLTS_1_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_1_OF_6 * 100)
-#define LI_ION_CELL_VOLTS_0_X100		(uint16_t)((float)LI_ION_CELL_VOLTS_EMPTY * 100)
-#define BATTERY_SOC_VOLTS_8_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_OVERVOLT * 10))
-#define BATTERY_SOC_VOLTS_7_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_RESET_SOC_PERCENT * 10))
-#define BATTERY_SOC_VOLTS_6_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_FULL * 10))
-#define BATTERY_SOC_VOLTS_5_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_5_OF_6 * 10))
-#define BATTERY_SOC_VOLTS_4_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_4_OF_6 * 10))
-#define BATTERY_SOC_VOLTS_3_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_3_OF_6 * 10))
-#define BATTERY_SOC_VOLTS_2_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_2_OF_6 * 10))
-#define BATTERY_SOC_VOLTS_1_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_1_OF_6 * 10))
-#define BATTERY_SOC_VOLTS_0_X10			(uint16_t)(BATTERY_CELLS_NUMBER * ((float)LI_ION_CELL_VOLTS_EMPTY * 10))
-#endif
-*/
-
-// assist level 0
-#define TORQUE_ASSIST_LEVEL_0        0
-#define CADENCE_ASSIST_LEVEL_0       0
-#define EMTB_ASSIST_LEVEL_0          0
-#define WALK_ASSIST_LEVEL_0          0
-#define CRUISE_TARGET_SPEED_LEVEL_0  0
-
-
-// power assist level
-#define POWER_ASSIST_LEVEL_OFF       0
-#define POWER_ASSIST_LEVEL_ECO       (uint8_t)(POWER_ASSIST_LEVEL_1 / 2)
-#define POWER_ASSIST_LEVEL_TOUR      (uint8_t)(POWER_ASSIST_LEVEL_2 / 2)
-#define POWER_ASSIST_LEVEL_SPORT     (uint8_t)(POWER_ASSIST_LEVEL_3 / 2)
-#define POWER_ASSIST_LEVEL_TURBO     (uint8_t)(POWER_ASSIST_LEVEL_4 / 2)
-
-
-/*
-// cruise threshold (speed limit min km/h x10)
-#define CRUISE_THRESHOLD_SPEED_X10			(CRUISE_THRESHOLD_SPEED * 10)
-#define CRUISE_THRESHOLD_SPEED_X10_DEFAULT		80
-#define CRUISE_OFFROAD_THRESHOLD_SPEED_X10		(uint8_t)CRUISE_THRESHOLD_SPEED_X10
-#if CRUISE_THRESHOLD_SPEED_X10 < CRUISE_THRESHOLD_SPEED_X10_DEFAULT
-#define CRUISE_STREET_THRESHOLD_SPEED_X10		(uint8_t)(CRUISE_THRESHOLD_SPEED_X10_DEFAULT)
-#else	
-#define CRUISE_STREET_THRESHOLD_SPEED_X10		(uint8_t)(CRUISE_THRESHOLD_SPEED_X10)
-#endif	
-*/
-
-// odometer compensation for displayed data (eeprom)
-#define ODOMETER_COMPENSATION				0
-// zero odometer compensation
-#define ZERO_ODOMETER_COMPENSATION			100000000
-
-#define ASSISTANCE_WITH_ERROR_ENABLED			0
-
-#define AVAIABLE_FOR_FUTURE_USE				0 // EEPROM
-
-#define ADDRESS_OF_M_CONFIG_FLASH 0x1000F000U // address in flash where the config is strored (must be the same as the adrress set in the xls for config)
-
-    
-#endif // USE_TSDZ8_VLCD5_VERSION
 #endif // _MAIN_H_

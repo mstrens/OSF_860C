@@ -24,10 +24,11 @@
 #if(uCPROBE_GUI_OSCILLOSCOPE == MY_ENABLED)
 #include "ProbeScope/probe_scope.h"
 #endif
-
+#include "display_interface.h"
 #include "motor.h"
 #include "ebike_app.h"
 #include "systick.h"
+#include "eeprom.h"
 #include <xmc_math.h>
 //#include "eeprom.h"
 
@@ -337,6 +338,8 @@ int main(void)
 
    // init the clock timer for 25 msec ebie_app controller
    ui32_last_controller_ms = ui32_ms_counter ; 
+
+   ebike_app_init(); // call swd_log_init() and display_init()
    
 //***************************** while ************************************
     while (1) // main loop
@@ -344,12 +347,26 @@ int main(void)
 	    // avoid a reset
         XMC_WDT_Service(); // reset if we do not run here within the 0,5 sec
     
+        #ifdef USE_TSDZ8_VLCD5_VERSION
+        static uint8_t ui8_battery_SOC_saved_flag = 0;
+        if ((!ui8_battery_SOC_saved_flag)
+                && (ui8_m_motor_init_state == MOTOR_INIT_OK)
+                && (ui16_adc_voltage < ui16_adc_voltage_shutdown)) {
+            ui8_battery_SOC_saved_flag = 1;
+            ui8_motor_enabled = 0;
+            motor_disable_pwm();
+            EEPROM_write();
+        }
+    #endif
+
+        
         // when there is no frame waiting for process (ui8_received_package_flag == 0), try to get incoming data from UART but do not process them
         // When frame is full, data are processed in ebike_app.c once every 100 msec
-        if (ui8_received_package_flag == 0) {
-            fillRxBuffer();
-        }
-       
+    //    if (ui8_received_package_flag == 0) {
+    //        fillRxBuffer();
+    //    }
+        display_fill_rx_buffer();
+        
         // avoid a reset
         XMC_WDT_Service(); // reset if we do not run here within the 0,5 sec
         // for spider logic 

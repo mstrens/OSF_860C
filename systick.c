@@ -45,7 +45,7 @@ volatile uint8_t ui8_brake_state = 0;
 
 
 // battery soc
-volatile uint8_t ui8_battery_SOC_saved_flag = 0;
+//volatile uint8_t ui8_battery_SOC_saved_flag = 0;
 volatile uint8_t ui8_battery_SOC_reset_flag = 0;
 
 // to manage torque sensor using the logic of mspider in https://github.com/TSDZ2-ESP32/TSDZ2-Smart-EBike
