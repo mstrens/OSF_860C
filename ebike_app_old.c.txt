@@ -3241,14 +3241,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		//ui8_motor_inductance_x1048576
 		// motor inductance & cruise pid parameter
 		/* mstrens not used anymore due to optimised lead angle
-		if (ui8_motor_type == 0) {
+		//if (ui8_motor_type == 0) {
 			// 48 V motor
-			ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
-		}
-		else {
+		//	ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
+		//}
+		//else {
 			// 36 V motor
-			ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
-		}
+		//	ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
+		//}
 		*/
 		// startup boost //  not used anymore because power mode use the same code as torque mode
 		//ui16_startup_boost_factor_array[0] = (uint16_t) ui8_rx_buffer[10] << 1;

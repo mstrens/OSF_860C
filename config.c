@@ -531,8 +531,8 @@ void upload_m_config(){
     } else {           
         m_config.main_version = *pConfig++; // read the value given by the pointer, and afterward increment it
         m_config.sub_version = *pConfig++;
-        m_config.global_offset_angle = ((uint8_t) *pConfig++) - (uint8_t) 100;
-        m_config.foc_angle_multiplier = *pConfig++;  // !!!!!!!!!!!!! could be overwritten at the end of this function
+        m_config.global_offset_angle = ((uint8_t) *pConfig++) - (uint8_t) 100;   // not used anymore
+        m_config.foc_angle_multiplier = *pConfig++;  // !!!!!!!!!!!!! could be overwritten at the end of this function // not used anymore
         m_config.reserve_3 = *pConfig++;
         m_config.reserve_4 = *pConfig++;
         m_config.reserve_5 = *pConfig++;

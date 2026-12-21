@@ -15,8 +15,8 @@
 // Version & FOC parameters
 #define _MAIN_VERSION                                   MAIN_CONFIGURATOR_VERSION
 #define _SUB_VERSION                                    SUB_CONFIGURATOR_VERSION
-#define _GLOBAL_OFFSET_ANGLE                            0
-#define _FOC_ANGLE_MULTIPLIER                           FOC_ANGLE_MULTIPLIER
+#define _GLOBAL_OFFSET_ANGLE                            0             // not used anymore
+#define _FOC_ANGLE_MULTIPLIER                           FOC_ANGLE_MULTIPLIER   // not used anymore
 #define _RESERVE_3                                      0
 #define _RESERVE_4                                      0
 #define _RESERVE_5                                      0
@@ -185,8 +185,8 @@ typedef struct _config
 {
     uint16_t main_version;
     uint16_t sub_version;
-    uint8_t  global_offset_angle;
-    uint8_t  foc_angle_multiplier;
+    uint8_t  global_offset_angle;   // not used anymore
+    uint8_t  foc_angle_multiplier;  // not used anymore
     uint16_t reserve_3;
     uint16_t reserve_4;
     uint16_t reserve_5;

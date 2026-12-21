@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Contrôleur de concordance TSDZ8 (.ini vs .hex)</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 20px; background: #f4f6f8; color: #222; }
+  h1 { font-size: 20px; margin-bottom: 12px; color: #1a2530; }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; background: #fff; padding: 16px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); margin-bottom: 16px; align-items: center; }
+  .file-box { display: flex; flex-direction: column; gap: 4px; }
+  .file-box label { font-weight: 600; font-size: 13px; }
+  .summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .badge { padding: 6px 12px; border-radius: 6px; font-weight: 600; font-size: 13px; }
+  .b-ok { background: #d4edda; color: #155724; }
+  .b-diff { background: #f8d7da; color: #721c24; }
+  .b-hex { background: #cce5ff; color: #004085; }
+  .b-ini { background: #fff3cd; color: #856404; }
+  .filters { margin-bottom: 12px; display: flex; gap: 10px; }
+  button { padding: 6px 12px; border: 1px solid #ccc; background: #fff; border-radius: 4px; cursor: pointer; font-size: 13px; }
+  button.active { background: #1a2530; color: #fff; border-color: #1a2530; }
+  table { width: 100%; border-collapse: collapse; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.1); font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #e1e4e8; text-align: left; }
+  th { background: #2c3e50; color: #fff; position: sticky; top: 0; }
+  tr.status-ok { background-color: #eafaf1; }
+  tr.status-diff { background-color: #fdedec; font-weight: 600; }
+  tr.status-hex-only { background-color: #ebf5fb; }
+  tr.status-ini-only { background-color: #fef9e7; }
+  .mono { font-family: Consolas, Monaco, monospace; }
+</style>
+</head>
+<body>
+
+<h1>Contrôle de concordance TSDZ8 : Fichier .ini vs Fichier .hex</h1>
+
+<div class="controls">
+  <div class="file-box">
+    <label for="iniFile">1. Charger le fichier .ini (paramètres sauvegardés) :</label>
+    <input type="file" id="iniFile" accept=".ini,.txt">
+  </div>
+  <div class="file-box">
+    <label for="hexFile">2. Charger le fichier TSDZ8_config.hex :</label>
+    <input type="file" id="hexFile" accept=".hex">
+  </div>
+</div>
+
+<div class="summary" id="summary"></div>
+
+<div class="filters" id="filters" style="display:none;">
+  <button class="active" onclick="filterRows('all', this)">Tout afficher</button>
+  <button onclick="filterRows('diff', this)">Différences uniquement</button>
+  <button onclick="filterRows('ok', this)">Conformes uniquement</button>
+  <button onclick="filterRows('only', this)">Champs présents dans 1 seul fichier</button>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Adr. HEX</th>
+      <th>Champ C (struct_config)</th>
+      <th>Champ Java / INI</th>
+      <th>Valeur .INI</th>
+      <th>Attendu en HEX</th>
+      <th>Valeur lue .HEX</th>
+      <th>Statut</th>
+    </tr>
+  </thead>
+  <tbody id="tableBody">
+    <tr><td colspan="7" style="text-align:center;padding:20px;color:#666;">Chargez les deux fichiers (.ini et .hex) pour lancer l'analyse.</td></tr>
+  </tbody>
+</table>
+
+<script>
+let iniLines = null;
+let hexMap = null;
+
+document.getElementById('iniFile').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    iniLines = ev.target.result.replace(/\r\n/g, '\n').split('\n').filter((l, idx, arr) => !(idx === arr.length - 1 && l === ''));
+    runComparison();
+  };
+  reader.readAsText(file);
+});
+
+document.getElementById('hexFile').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    hexMap = parseIntelHex(ev.target.result);
+    runComparison();
+  };
+  reader.readAsText(file);
+});
+
+function parseIntelHex(content) {
+  const map = new Map();
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  for (let line of lines) {
+    line = line.trim();
+    if (!line.startsWith(':') || line.length < 11) continue;
+    const byteCount = parseInt(line.substr(1, 2), 16);
+    const addr = parseInt(line.substr(3, 4), 16);
+    const recType = parseInt(line.substr(7, 2), 16);
+    if (recType === 0 && byteCount === 2 && addr >= 0xF000 && addr < 0xFF00) {
+      const lowByte = parseInt(line.substr(9, 2), 16);
+      const highByte = parseInt(line.substr(11, 2), 16);
+      const val = (highByte << 8) | lowByte;
+      map.set(addr, val);
+    }
+  }
+  return map;
+}
+
+const b2i = v => (v && v.trim().toLowerCase() === 'true') ? 1 : 0;
+const s2i = v => parseInt(v.trim(), 10);
+const f100 = v => Math.round(parseFloat(v.trim()) * 100);
+
+const HEX_FIELDS = [
+  { addr: 0xF000, cName: "_MAIN_VERSION", jName: "TSDZ8_header[0]", iniIdx: null },
+  { addr: 0xF002, cName: "_SUB_VERSION", jName: "TSDZ8_header[1]", iniIdx: null },
+  { addr: 0xF004, cName: "_GLOBAL_OFFSET_ANGLE", jName: "TSDZ8_header[2]", iniIdx: null },
+  { addr: 0xF006, cName: "_FOC_ANGLE_MULTIPLIER", jName: "TSDZ8_header[3]", iniIdx: null },
+  { addr: 0xF008, cName: "_RESERVE_3", jName: "TSDZ8_header[4]", iniIdx: null },
+  { addr: 0xF00A, cName: "_RESERVE_4", jName: "TSDZ8_header[5]", iniIdx: null },
+  { addr: 0xF00C, cName: "_RESERVE_5", jName: "TSDZ8_header[6]", iniIdx: null },
+  { addr: 0xF00E, cName: "_RESERVE_6", jName: "TSDZ8_header[7]", iniIdx: null },
+  { addr: 0xF010, cName: "_RESERVE_7", jName: "TSDZ8_header[8]", iniIdx: null },
+  { addr: 0xF012, cName: "_RESERVE_8", jName: "TSDZ8_header[9]", iniIdx: null },
+  { addr: 0xF014, cName: "_MOTOR_TYPE (TSDZ2 36V=1)", jName: "boolMotorTypeTSDZ2_36V", iniIdx: [0], calc: a => b2i(a[0]) },
+  { addr: 0xF016, cName: "_TORQUE_SENSOR_CALIBRATED", jName: "CB_TORQUE_CALIBRATION", iniIdx: [2], calc: a => b2i(a[0]) },
+  { addr: 0xF018, cName: "_MOTOR_ACCELERATION", jName: "TF_MOTOR_ACC", iniIdx: [3], calc: a => s2i(a[0]) },
+  { addr: 0xF01A, cName: "_MOTOR_ASSISTANCE_WITHOUT_PEDAL_ROTATION", jName: "CB_ASS_WITHOUT_PED", iniIdx: [4], calc: a => b2i(a[0]) },
+  { addr: 0xF01C, cName: "_ASSISTANCE_WITHOUT_PEDAL_ROTATION_THRESHOLD", jName: "TF_ASS_WITHOUT_PED_THRES", iniIdx: [5], calc: a => s2i(a[0]) },
+  { addr: 0xF01E, cName: "_PEDAL_TORQUE_PER_10_BIT_ADC_STEP_X100", jName: "TF_TORQ_PER_ADC_STEP", iniIdx: [6], calc: a => s2i(a[0]) },
+  { addr: 0xF020, cName: "_PEDAL_TORQUE_ADC_MAX", jName: "TF_TORQUE_ADC_MAX", iniIdx: [7], calc: a => s2i(a[0]) },
+  { addr: 0xF022, cName: "_STARTUP_BOOST_TORQUE_FACTOR", jName: "TF_BOOST_TORQUE_FACTOR", iniIdx: [8], calc: a => s2i(a[0]) },
+  { addr: 0xF024, cName: "_MOTOR_BLOCKED_COUNTER_THRESHOLD", jName: "TF_MOTOR_BLOCK_TIME", iniIdx: [9], calc: a => s2i(a[0]) },
+  { addr: 0xF026, cName: "_MOTOR_BLOCKED_BATTERY_CURRENT_THRESHOLD_X10", jName: "TF_MOTOR_BLOCK_CURR", iniIdx: [10], calc: a => s2i(a[0]) },
+  { addr: 0xF028, cName: "_MOTOR_BLOCKED_ERPS_THRESHOLD", jName: "TF_MOTOR_BLOCK_ERPS", iniIdx: [11], calc: a => s2i(a[0]) },
+  { addr: 0xF02A, cName: "_STARTUP_BOOST_CADENCE_STEP", jName: "TF_BOOST_CADENCE_STEP", iniIdx: [12], calc: a => s2i(a[0]) },
+  { addr: 0xF02C, cName: "_BATTERY_CURRENT_MAX", jName: "TF_BAT_CUR_MAX", iniIdx: [13], calc: a => s2i(a[0]) },
+  { addr: 0xF02E, cName: "_TARGET_MAX_BATTERY_POWER", jName: "TF_BATT_POW_MAX", iniIdx: [14], calc: a => s2i(a[0]) },
+  { addr: 0xF030, cName: "_TARGET_MAX_BATTERY_CAPACITY", jName: "TF_BATT_CAPACITY", iniIdx: [15], calc: a => s2i(a[0]) },
+  { addr: 0xF032, cName: "_BATTERY_CELLS_NUMBER", jName: "TF_BATT_NUM_CELLS", iniIdx: [16], calc: a => s2i(a[0]) },
+  { addr: 0xF034, cName: "_MOTOR_DECELERATION", jName: "TF_MOTOR_DEC", iniIdx: [17], calc: a => s2i(a[0]) },
+  { addr: 0xF036, cName: "_BATTERY_LOW_VOLTAGE_CUT_OFF", jName: "TF_BATT_VOLT_CUT_OFF", iniIdx: [18], calc: a => s2i(a[0]) },
+  { addr: 0xF038, cName: "_ACTUAL_BATTERY_VOLTAGE_PERCENT", jName: "TF_BATT_VOLT_CAL", iniIdx: [19], calc: a => s2i(a[0]) },
+  { addr: 0xF03A, cName: "_ACTUAL_BATTERY_CAPACITY_PERCENT", jName: "TF_BATT_CAPACITY_CAL", iniIdx: [20], calc: a => s2i(a[0]) },
+  { addr: 0xF03C, cName: "_LI_ION_CELL_OVERVOLT", jName: "TF_BAT_CELL_OVER (x100)", iniIdx: [21], calc: a => f100(a[0]) },
+  { addr: 0xF03E, cName: "_LI_ION_CELL_RESET_SOC_PERCENT", jName: "TF_BAT_CELL_SOC (x100)", iniIdx: [22], calc: a => f100(a[0]) },
+  { addr: 0xF040, cName: "_LI_ION_CELL_VOLTS_FULL", jName: "TF_BAT_CELL_FULL (x100)", iniIdx: [23], calc: a => f100(a[0]) },
+  { addr: 0xF042, cName: "_LI_ION_CELL_VOLTS_3_OF_4", jName: "TF_BAT_CELL_3_4 (x100)", iniIdx: [24], calc: a => f100(a[0]) },
+  { addr: 0xF044, cName: "_LI_ION_CELL_VOLTS_2_OF_4", jName: "TF_BAT_CELL_2_4 (x100)", iniIdx: [25], calc: a => f100(a[0]) },
+  { addr: 0xF046, cName: "_LI_ION_CELL_VOLTS_1_OF_4", jName: "TF_BAT_CELL_1_4 (x100)", iniIdx: [26], calc: a => f100(a[0]) },
+  { addr: 0xF048, cName: "_LI_ION_CELL_VOLTS_5_OF_6", jName: "TF_BAT_CELL_5_6 (x100)", iniIdx: [27], calc: a => f100(a[0]) },
+  { addr: 0xF04A, cName: "_LI_ION_CELL_VOLTS_4_OF_6", jName: "TF_BAT_CELL_4_6 (x100)", iniIdx: [28], calc: a => f100(a[0]) },
+  { addr: 0xF04C, cName: "_LI_ION_CELL_VOLTS_3_OF_6", jName: "TF_BAT_CELL_3_6 (x100)", iniIdx: [29], calc: a => f100(a[0]) },
+  { addr: 0xF04E, cName: "_LI_ION_CELL_VOLTS_2_OF_6", jName: "TF_BAT_CELL_2_6 (x100)", iniIdx: [30], calc: a => f100(a[0]) },
+  { addr: 0xF050, cName: "_LI_ION_CELL_VOLTS_1_OF_6", jName: "TF_BAT_CELL_1_6 (x100)", iniIdx: [31], calc: a => f100(a[0]) },
+  { addr: 0xF052, cName: "_LI_ION_CELL_VOLTS_EMPTY", jName: "TF_BAT_CELL_EMPTY (x100)", iniIdx: [32], calc: a => f100(a[0]) },
+  { addr: 0xF054, cName: "_WHEEL_PERIMETER", jName: "TF_WHEEL_CIRCUMF", iniIdx: [33], calc: a => s2i(a[0]) },
+  { addr: 0xF056, cName: "_WHEEL_MAX_SPEED", jName: "intMaxSpeed", iniIdx: [34], calc: a => s2i(a[0]) },
+  { addr: 0xF058, cName: "_ENABLE_LIGHTS", jName: "CB_LIGHTS", iniIdx: [35], calc: a => b2i(a[0]) },
+  { addr: 0xF05A, cName: "_ENABLE_WALK_ASSIST", jName: "CB_WALK_ASSIST_ENABLED", iniIdx: [36], calc: a => b2i(a[0]) },
+  { addr: 0xF05C, cName: "_ENABLE_BRAKE_SENSOR", jName: "boolBrakeSensor || boolTempSwitch", iniIdx: [37, 138], calc: a => (b2i(a[0]) || b2i(a[1])) ? 1 : 0 },
+  { addr: 0xF05E, cName: "_ENABLE_THROTTLE", jName: "boolOptionalAdcThrottle", iniIdx: [39], calc: a => b2i(a[0]) },
+  { addr: 0xF060, cName: "_ENABLE_TEMPERATURE_LIMIT", jName: "boolOptionalAdcTemperature", iniIdx: [40], calc: a => b2i(a[0]) },
+  { addr: 0xF062, cName: "_ENABLE_STREET_MODE_ON_STARTUP", jName: "CB_STREET_MODE_ON_START", iniIdx: [41], calc: a => b2i(a[0]) },
+  { addr: 0xF064, cName: "_ENABLE_SET_PARAMETER_ON_STARTUP", jName: "CB_SET_PARAM_ON_START", iniIdx: [42], calc: a => b2i(a[0]) },
+  { addr: 0xF066, cName: "_ENABLE_ODOMETER_COMPENSATION", jName: "CB_ODO_COMPENSATION", iniIdx: [43], calc: a => b2i(a[0]) },
+  { addr: 0xF068, cName: "_STARTUP_BOOST_ON_STARTUP", jName: "CB_STARTUP_BOOST_ON_START", iniIdx: [44], calc: a => b2i(a[0]) },
+  { addr: 0xF06A, cName: "_TORQUE_SENSOR_ADV_ON_STARTUP", jName: "CB_TOR_SENSOR_ADV", iniIdx: [45], calc: a => b2i(a[0]) },
+  { addr: 0xF06C, cName: "_LIGHTS_CONFIGURATION_ON_STARTUP", jName: "TF_LIGHT_MODE_ON_START", iniIdx: [46], calc: a => s2i(a[0]) },
+  { addr: 0xF06E, cName: "_RIDING_MODE_ON_STARTUP", jName: "JCB_ASSIST_MODE_ON_STARTUP (1..5)", iniIdx: [47, 48, 49, 50, 123], calc: a => b2i(a[0])?1 : b2i(a[1])?2 : b2i(a[2])?3 : b2i(a[3])?4 : b2i(a[4])?5 : 0 },
+  { addr: 0xF070, cName: "_LIGHTS_CONFIGURATION_1", jName: "TF_LIGHT_MODE_1", iniIdx: [51], calc: a => s2i(a[0]) },
+  { addr: 0xF072, cName: "_LIGHTS_CONFIGURATION_2", jName: "TF_LIGHT_MODE_2", iniIdx: [52], calc: a => s2i(a[0]) },
+  { addr: 0xF074, cName: "_LIGHTS_CONFIGURATION_3", jName: "TF_LIGHT_MODE_3", iniIdx: [53], calc: a => s2i(a[0]) },
+  { addr: 0xF076, cName: "_STREET_MODE_POWER_LIMIT_ENABLED", jName: "CB_STREET_POWER_LIM", iniIdx: [54], calc: a => b2i(a[0]) },
+  { addr: 0xF078, cName: "_STREET_MODE_POWER_LIMIT", jName: "TF_STREET_POWER_LIM", iniIdx: [55], calc: a => s2i(a[0]) },
+  { addr: 0xF07A, cName: "_STREET_MODE_SPEED_LIMIT", jName: "intStreetSpeed", iniIdx: [56], calc: a => s2i(a[0]) },
+  { addr: 0xF07C, cName: "_STREET_MODE_THROTTLE_ENABLED", jName: "STREET_MODE_THROTTLE_ENABLED", iniIdx: [57], calc: a => b2i(a[0]) },
+  { addr: 0xF07E, cName: "_STREET_MODE_CRUISE_ENABLED", jName: "CB_STREET_CRUISE", iniIdx: [58], calc: a => b2i(a[0]) },
+  { addr: 0xF080, cName: "_ADC_THROTTLE_MIN_VALUE", jName: "TF_ADC_THROTTLE_MIN", iniIdx: [59], calc: a => s2i(a[0]) },
+  { addr: 0xF082, cName: "_ADC_THROTTLE_MAX_VALUE", jName: "TF_ADC_THROTTLE_MAX", iniIdx: [60], calc: a => s2i(a[0]) },
+  { addr: 0xF084, cName: "_MOTOR_TEMPERATURE_MIN_VALUE_LIMIT", jName: "TF_TEMP_MIN_LIM", iniIdx: [61], calc: a => s2i(a[0]) },
+  { addr: 0xF086, cName: "_MOTOR_TEMPERATURE_MAX_VALUE_LIMIT", jName: "TF_TEMP_MAX_LIM", iniIdx: [62], calc: a => s2i(a[0]) },
+  { addr: 0xF088, cName: "_ENABLE_TEMPERATURE_ERROR_MIN_LIMIT", jName: "CB_TEMP_ERR_MIN_LIM", iniIdx: [63], calc: a => b2i(a[0]) },
+  { addr: 0xF08A, cName: "_ENABLE_VLCD6", jName: "boolDisplayTypeVLCD6", iniIdx: [64], calc: a => b2i(a[0]) },
+  { addr: 0xF08C, cName: "_ENABLE_VLCD5", jName: "boolDisplayTypeVLCD5", iniIdx: [65], calc: a => b2i(a[0]) },
+  { addr: 0xF08E, cName: "_ENABLE_XH18", jName: "boolDisplayTypeXH18", iniIdx: [66], calc: a => b2i(a[0]) },
+  { addr: 0xF090, cName: "_ENABLE_DISPLAY_WORKING_FLAG", jName: "RB_DISPLAY_WORK_ON", iniIdx: [67], calc: a => b2i(a[0]) },
+  { addr: 0xF092, cName: "_ENABLE_DISPLAY_ALWAYS_ON", jName: "RB_DISPLAY_ALWAY_ON", iniIdx: [68], calc: a => b2i(a[0]) },
+  { addr: 0xF094, cName: "_ENABLE_WHEEL_MAX_SPEED_FROM_DISPLAY", jName: "CB_MAX_SPEED_DISPLAY", iniIdx: [69], calc: a => b2i(a[0]) },
+  { addr: 0xF096, cName: "_DELAY_MENU_ON", jName: "TF_DELAY_MENU", iniIdx: [70], calc: a => s2i(a[0]) },
+  { addr: 0xF098, cName: "_COASTER_BRAKE_ENABLED", jName: "boolCoasterBrake", iniIdx: [71], calc: a => b2i(a[0]) },
+  { addr: 0xF09A, cName: "_COASTER_BRAKE_TORQUE_THRESHOLD", jName: "TF_COASTER_BRAKE_THRESHOLD", iniIdx: [72], calc: a => s2i(a[0]) },
+  { addr: 0xF09C, cName: "_ENABLE_AUTO_DATA_DISPLAY", jName: "CB_AUTO_DISPLAY_DATA", iniIdx: [73], calc: a => b2i(a[0]) },
+  { addr: 0xF09E, cName: "_STARTUP_ASSIST_ENABLED", jName: "CB_STARTUP_ASSIST_ENABLED", iniIdx: [74], calc: a => b2i(a[0]) },
+  { addr: 0xF0A0, cName: "_DELAY_DISPLAY_DATA_1", jName: "TF_DELAY_DATA_1", iniIdx: [75], calc: a => s2i(a[0]) },
+  { addr: 0xF0A2, cName: "_DELAY_DISPLAY_DATA_2", jName: "TF_DELAY_DATA_2", iniIdx: [76], calc: a => s2i(a[0]) },
+  { addr: 0xF0A4, cName: "_DELAY_DISPLAY_DATA_3", jName: "TF_DELAY_DATA_3", iniIdx: [77], calc: a => s2i(a[0]) },
+  { addr: 0xF0A6, cName: "_DELAY_DISPLAY_DATA_4", jName: "TF_DELAY_DATA_4", iniIdx: [78], calc: a => s2i(a[0]) },
+  { addr: 0xF0A8, cName: "_DELAY_DISPLAY_DATA_5", jName: "TF_DELAY_DATA_5", iniIdx: [79], calc: a => s2i(a[0]) },
+  { addr: 0xF0AA, cName: "_DELAY_DISPLAY_DATA_6", jName: "TF_DELAY_DATA_6", iniIdx: [80], calc: a => s2i(a[0]) },
+  { addr: 0xF0AC, cName: "_DISPLAY_DATA_1", jName: "TF_DATA_1", iniIdx: [81], calc: a => s2i(a[0]) },
+  { addr: 0xF0AE, cName: "_DISPLAY_DATA_2", jName: "TF_DATA_2", iniIdx: [82], calc: a => s2i(a[0]) },
+  { addr: 0xF0B0, cName: "_DISPLAY_DATA_3", jName: "TF_DATA_3", iniIdx: [83], calc: a => s2i(a[0]) },
+  { addr: 0xF0B2, cName: "_DISPLAY_DATA_4", jName: "TF_DATA_4", iniIdx: [84], calc: a => s2i(a[0]) },
+  { addr: 0xF0B4, cName: "_DISPLAY_DATA_5", jName: "TF_DATA_5", iniIdx: [85], calc: a => s2i(a[0]) },
+  { addr: 0xF0B6, cName: "_DISPLAY_DATA_6", jName: "TF_DATA_6", iniIdx: [86], calc: a => s2i(a[0]) },
+  { addr: 0xF0B8, cName: "_POWER_ASSIST_LEVEL_1", jName: "TF_POWER_ASS_1", iniIdx: [87], calc: a => s2i(a[0]) },
+  { addr: 0xF0BA, cName: "_POWER_ASSIST_LEVEL_2", jName: "TF_POWER_ASS_2", iniIdx: [88], calc: a => s2i(a[0]) },
+  { addr: 0xF0BC, cName: "_POWER_ASSIST_LEVEL_3", jName: "TF_POWER_ASS_3", iniIdx: [89], calc: a => s2i(a[0]) },
+  { addr: 0xF0BE, cName: "_POWER_ASSIST_LEVEL_4", jName: "TF_POWER_ASS_4", iniIdx: [90], calc: a => s2i(a[0]) },
+  { addr: 0xF0C0, cName: "_TORQUE_ASSIST_LEVEL_1", jName: "TF_TORQUE_ASS_1", iniIdx: [91], calc: a => s2i(a[0]) },
+  { addr: 0xF0C2, cName: "_TORQUE_ASSIST_LEVEL_2", jName: "TF_TORQUE_ASS_2", iniIdx: [92], calc: a => s2i(a[0]) },
+  { addr: 0xF0C4, cName: "_TORQUE_ASSIST_LEVEL_3", jName: "TF_TORQUE_ASS_3", iniIdx: [93], calc: a => s2i(a[0]) },
+  { addr: 0xF0C6, cName: "_TORQUE_ASSIST_LEVEL_4", jName: "TF_TORQUE_ASS_4", iniIdx: [94], calc: a => s2i(a[0]) },
+  { addr: 0xF0C8, cName: "_CADENCE_ASSIST_LEVEL_1", jName: "TF_CADENCE_ASS_1", iniIdx: [95], calc: a => s2i(a[0]) },
+  { addr: 0xF0CA, cName: "_CADENCE_ASSIST_LEVEL_2", jName: "TF_CADENCE_ASS_2", iniIdx: [96], calc: a => s2i(a[0]) },
+  { addr: 0xF0CC, cName: "_CADENCE_ASSIST_LEVEL_3", jName: "TF_CADENCE_ASS_3", iniIdx: [97], calc: a => s2i(a[0]) },
+  { addr: 0xF0CE, cName: "_CADENCE_ASSIST_LEVEL_4", jName: "TF_CADENCE_ASS_4", iniIdx: [98], calc: a => s2i(a[0]) },
+  { addr: 0xF0D0, cName: "_EMTB_ASSIST_LEVEL_1", jName: "TF_EMTB_ASS_1", iniIdx: [99], calc: a => s2i(a[0]) },
+  { addr: 0xF0D2, cName: "_EMTB_ASSIST_LEVEL_2", jName: "TF_EMTB_ASS_2", iniIdx: [100], calc: a => s2i(a[0]) },
+  { addr: 0xF0D4, cName: "_EMTB_ASSIST_LEVEL_3", jName: "TF_EMTB_ASS_3", iniIdx: [101], calc: a => s2i(a[0]) },
+  { addr: 0xF0D6, cName: "_EMTB_ASSIST_LEVEL_4", jName: "TF_EMTB_ASS_4", iniIdx: [102], calc: a => s2i(a[0]) },
+  { addr: 0xF0D8, cName: "_WALK_ASSIST_LEVEL_1", jName: "intWalkSpeed1", iniIdx: [103], calc: a => s2i(a[0]) },
+  { addr: 0xF0DA, cName: "_WALK_ASSIST_LEVEL_2", jName: "intWalkSpeed2", iniIdx: [104], calc: a => s2i(a[0]) },
+  { addr: 0xF0DC, cName: "_WALK_ASSIST_LEVEL_3", jName: "intWalkSpeed3", iniIdx: [105], calc: a => s2i(a[0]) },
+  { addr: 0xF0DE, cName: "_WALK_ASSIST_LEVEL_4", jName: "intWalkSpeed4", iniIdx: [106], calc: a => s2i(a[0]) },
+  { addr: 0xF0E0, cName: "_WALK_ASSIST_THRESHOLD_SPEED_X10", jName: "intWalkSpeedLimit", iniIdx: [107], calc: a => s2i(a[0]) },
+  { addr: 0xF0E2, cName: "_WALK_ASSIST_DEBOUNCE_ENABLED", jName: "CB_WALK_TIME_ENA", iniIdx: [108], calc: a => b2i(a[0]) },
+  { addr: 0xF0E4, cName: "_WALK_ASSIST_DEBOUNCE_TIME", jName: "TF_WALK_ASS_TIME", iniIdx: [109], calc: a => s2i(a[0]) },
+  { addr: 0xF0E6, cName: "_CRUISE_TARGET_SPEED_LEVEL_1", jName: "intCruiseSpeed1", iniIdx: [110], calc: a => s2i(a[0]) },
+  { addr: 0xF0E8, cName: "_CRUISE_TARGET_SPEED_LEVEL_2", jName: "intCruiseSpeed2", iniIdx: [111], calc: a => s2i(a[0]) },
+  { addr: 0xF0EA, cName: "_CRUISE_TARGET_SPEED_LEVEL_3", jName: "intCruiseSpeed3", iniIdx: [112], calc: a => s2i(a[0]) },
+  { addr: 0xF0EC, cName: "_CRUISE_TARGET_SPEED_LEVEL_4", jName: "intCruiseSpeed4", iniIdx: [113], calc: a => s2i(a[0]) },
+  { addr: 0xF0EE, cName: "_CRUISE_MODE_WALK_ENABLED", jName: "CB_CRUISE_WHITOUT_PEDALING", iniIdx: [114], calc: a => b2i(a[0]) },
+  { addr: 0xF0F0, cName: "_CRUISE_THRESHOLD_SPEED", jName: "intCruiseSpeed", iniIdx: [115], calc: a => s2i(a[0]) },
+  { addr: 0xF0F2, cName: "_PEDAL_TORQUE_ADC_OFFSET", jName: "TF_TORQ_ADC_OFFSET", iniIdx: [116], calc: a => s2i(a[0]) },
+  { addr: 0xF0F4, cName: "_AUTO_DATA_NUMBER_DISPLAY", jName: "TF_NUM_DATA_AUTO_DISPLAY", iniIdx: [117], calc: a => s2i(a[0]) },
+  { addr: 0xF0F6, cName: "_UNITS_TYPE (0=km/alt_mi, 1=mi)", jName: "boolUnitsMiles && !VLCD6", iniIdx: [119, 64], calc: a => (b2i(a[0]) && !b2i(a[1])) ? 1 : 0 },
+  { addr: 0xF0F8, cName: "_ASSIST_THROTTLE_MIN_VALUE", jName: "TF_ASSIST_THROTTLE_MIN", iniIdx: [120], calc: a => s2i(a[0]) },
+  { addr: 0xF0FA, cName: "_ASSIST_THROTTLE_MAX_VALUE", jName: "TF_ASSIST_THROTTLE_MAX", iniIdx: [121], calc: a => s2i(a[0]) },
+  { addr: 0xF0FC, cName: "_STREET_MODE_WALK_ENABLED", jName: "CB_STREET_WALK", iniIdx: [122], calc: a => b2i(a[0]) },
+  { addr: 0xF0FE, cName: "_DATA_DISPLAY_ON_STARTUP", jName: "JCB_DATA_ON_STARTUP (0..2)", iniIdx: [124, 125, 126], calc: a => b2i(a[0])?0 : b2i(a[1])?1 : b2i(a[2])?2 : 0 },
+  { addr: 0xF100, cName: "_FIELD_WEAKENING_ENABLED", jName: "CB_FIELD_WEAKENING_ENABLED", iniIdx: [127], calc: a => b2i(a[0]) },
+  { addr: 0xF102, cName: "_PEDAL_TORQUE_ADC_OFFSET_ADJ", jName: "intTorqueOffsetAdj (champ x2)", iniIdx: [128], calc: a => s2i(a[0]) },
+  { addr: 0xF104, cName: "_PEDAL_TORQUE_ADC_RANGE_ADJ", jName: "intTorqueRangeAdj = pedal range over saturation %", iniIdx: [129], calc: a => s2i(a[0]) },
+  { addr: 0xF106, cName: "_PEDAL_TORQUE_ADC_ANGLE_ADJ (table)", jName: "intTorqueAngleAdj (index)", iniIdx: [130], calc: a => [0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40][s2i(a[0])] ?? s2i(a[0]) },
+  { addr: 0xF108, cName: "_PEDAL_TORQUE_PER_10_BIT_ADC_STEP_ADV_X100", jName: "TF_TORQ_PER_ADC_STEP_ADV", iniIdx: [131], calc: a => s2i(a[0]) },
+  { addr: 0xF10A, cName: "_SOC_PERCENT_CALC", jName: "JCB_SOC_CALC (0..2)", iniIdx: [132, 133, 134], calc: a => b2i(a[0])?0 : b2i(a[1])?1 : b2i(a[2])?2 : 0 },
+  { addr: 0xF10C, cName: "torque_sensor_estimated", jName: "CB_ADC_STEP_ESTIM", iniIdx: [135], calc: a => b2i(a[0]) },
+  { addr: 0xF10E, cName: "_STARTUP_BOOST_AT_ZERO", jName: "RB_BOOST_AT_ZERO_SPEED", iniIdx: [137], calc: a => b2i(a[0]) },
+  { addr: 0xF110, cName: "_ENABLE_850C", jName: "boolDisplayType850C", iniIdx: [138], calc: a => b2i(a[0]) },
+  { addr: 0xF112, cName: "_STREET_MODE_THROTTLE_LEGAL", jName: "STREET_MODE_THROTTLE_LEGAL", iniIdx: [139], calc: a => b2i(a[0]) },
+  { addr: 0xF114, cName: "_BRAKE_TEMPERATURE_SWITCH", jName: "boolTemperatureSwitch", iniIdx: [140], calc: a => b2i(a[0]) },
+  { addr: 0xF116, cName: "_eMTB_BASED_ON_POWER", jName: "RB_eMTB_POWER", iniIdx: [141], calc: a => b2i(a[0]) },
+  { addr: 0xF118, cName: "_SMOOTH_START_ENABLED", jName: "CB_SMOOTH_START_ENABLED", iniIdx: [143], calc: a => b2i(a[0]) },
+  { addr: 0xF11A, cName: "_SMOOTH_START_SET_PERCENT", jName: "TF_SMOOTH_START_RAMP", iniIdx: [144], calc: a => s2i(a[0]) },
+  { addr: 0xF11C, cName: "_TEMPERATURE_SENSOR_TYPE", jName: "boolTemperatureSensorType (0=LM35,1=autre)", iniIdx: [145], calc: a => b2i(a[0]) },
+  { addr: 0xF11E, cName: "_CRUISE_MODE_ENABLED", jName: "CB_CRUISE_ENABLED", iniIdx: [146], calc: a => b2i(a[0]) },
+  { addr: 0xF120, cName: "_THROTTLE_MODE", jName: "JCB_THROTTLE_MODE", iniIdx: [147], calc: a => s2i(a[0]) },
+  { addr: 0xF122, cName: "_STREET_MODE_THROTTLE_MODE", jName: "JCB_THROTTLE_MODE_STREET", iniIdx: [148], calc: a => s2i(a[0]) },
+  { addr: 0xF124, cName: "_ASSIST_LEVEL_5_PERCENT", jName: "TF_ASS_LEVELS_5_PERCENT", iniIdx: [149], calc: a => s2i(a[0]) },
+  { addr: 0xF126, cName: "_ALTERNATIVE_MILES", jName: "boolAlternativeMiles", iniIdx: [150], calc: a => b2i(a[0]) },
+  { addr: 0xF128, cName: "_PWM_FREQ", jName: "RB_PWM_18KHZ / 19KHZ", iniIdx: [151, 152], calc: a => b2i(a[0])?18 : b2i(a[1])?19 : 18 },
+  { addr: 0xF12A, cName: "_OVERCURRENT_DELAY", jName: "TF_OVERCURRENT_DELAY", iniIdx: [153], calc: a => s2i(a[0]) },
+  { addr: 0xF12C, cName: "_MOTOR_TYPE (TSDZ8=1)", jName: "boolMotorTypeTSDZ8", iniIdx: [154], calc: a => b2i(a[0]) },
+  { addr: 0xF12E, cName: "_ENABLE_EKD01", jName: "boolDisplayTypeEKD01", iniIdx: [155], calc: a => b2i(a[0]) },
+  { addr: 0xF130, cName: "_ASSIST_LEVEL_5_MODE", jName: "JCB_ASSIST_LEVEL_5_MODE", iniIdx: [156], calc: a => s2i(a[0]) }
+];
+
+const INI_NAMES = [
+  "boolMotorTypeTSDZ2_36V","boolMotorTypeTSDZ2_48V","CB_TORQUE_CALIBRATION","TF_MOTOR_ACC","CB_ASS_WITHOUT_PED",
+  "TF_ASS_WITHOUT_PED_THRES","TF_TORQ_PER_ADC_STEP","TF_TORQUE_ADC_MAX","TF_BOOST_TORQUE_FACTOR","TF_MOTOR_BLOCK_TIME",
+  "TF_MOTOR_BLOCK_CURR","TF_MOTOR_BLOCK_ERPS","TF_BOOST_CADENCE_STEP","TF_BAT_CUR_MAX","TF_BATT_POW_MAX",
+  "TF_BATT_CAPACITY","TF_BATT_NUM_CELLS","TF_MOTOR_DEC","TF_BATT_VOLT_CUT_OFF","TF_BATT_VOLT_CAL",
+  "TF_BATT_CAPACITY_CAL","TF_BAT_CELL_OVER","TF_BAT_CELL_SOC","TF_BAT_CELL_FULL","TF_BAT_CELL_3_4",
+  "TF_BAT_CELL_2_4","TF_BAT_CELL_1_4","TF_BAT_CELL_5_6","TF_BAT_CELL_4_6","TF_BAT_CELL_3_6",
+  "TF_BAT_CELL_2_6","TF_BAT_CELL_1_6","TF_BAT_CELL_EMPTY","TF_WHEEL_CIRCUMF","intMaxSpeed",
+  "CB_LIGHTS","CB_WALK_ASSIST_ENABLED","boolBrakeSensor","boolOptionalAdcDisabled","boolOptionalAdcThrottle",
+  "boolOptionalAdcTemperature","CB_STREET_MODE_ON_START","CB_SET_PARAM_ON_START","CB_ODO_COMPENSATION","CB_STARTUP_BOOST_ON_START",
+  "CB_TOR_SENSOR_ADV","TF_LIGHT_MODE_ON_START","boolAssistStartupPower","boolAssistStartupTorque","boolAssistStartupCadence",
+  "boolAssistStartupEmtb","TF_LIGHT_MODE_1","TF_LIGHT_MODE_2","TF_LIGHT_MODE_3","CB_STREET_POWER_LIM",
+  "TF_STREET_POWER_LIM","intStreetSpeed","STREET_MODE_THROTTLE_ENABLED","CB_STREET_CRUISE","TF_ADC_THROTTLE_MIN",
+  "TF_ADC_THROTTLE_MAX","TF_TEMP_MIN_LIM","TF_TEMP_MAX_LIM","CB_TEMP_ERR_MIN_LIM","boolDisplayTypeVLCD6",
+  "boolDisplayTypeVLCD5","boolDisplayTypeXH18","RB_DISPLAY_WORK_ON","RB_DISPLAY_ALWAY_ON","CB_MAX_SPEED_DISPLAY",
+  "TF_DELAY_MENU","boolCoasterBrake","TF_COASTER_BRAKE_THRESHOLD","CB_AUTO_DISPLAY_DATA","CB_STARTUP_ASSIST_ENABLED",
+  "TF_DELAY_DATA_1","TF_DELAY_DATA_2","TF_DELAY_DATA_3","TF_DELAY_DATA_4","TF_DELAY_DATA_5",
+  "TF_DELAY_DATA_6","TF_DATA_1","TF_DATA_2","TF_DATA_3","TF_DATA_4",
+  "TF_DATA_5","TF_DATA_6","TF_POWER_ASS_1","TF_POWER_ASS_2","TF_POWER_ASS_3",
+  "TF_POWER_ASS_4","TF_TORQUE_ASS_1","TF_TORQUE_ASS_2","TF_TORQUE_ASS_3","TF_TORQUE_ASS_4",
+  "TF_CADENCE_ASS_1","TF_CADENCE_ASS_2","TF_CADENCE_ASS_3","TF_CADENCE_ASS_4","TF_EMTB_ASS_1",
+  "TF_EMTB_ASS_2","TF_EMTB_ASS_3","TF_EMTB_ASS_4","intWalkSpeed1","intWalkSpeed2",
+  "intWalkSpeed3","intWalkSpeed4","intWalkSpeedLimit","CB_WALK_TIME_ENA","TF_WALK_ASS_TIME",
+  "intCruiseSpeed1","intCruiseSpeed2","intCruiseSpeed3","intCruiseSpeed4","CB_CRUISE_WHITOUT_PEDALING",
+  "intCruiseSpeed","TF_TORQ_ADC_OFFSET","TF_NUM_DATA_AUTO_DISPLAY","boolUnitsKilometers","boolUnitsMiles",
+  "TF_ASSIST_THROTTLE_MIN","TF_ASSIST_THROTTLE_MAX","CB_STREET_WALK","boolAssistStartupHybrid","boolStartupNone",
+  "boolStartupSoc","boolStartupVolts","CB_FIELD_WEAKENING_ENABLED","intTorqueOffsetAdj","intTorqueRangeAdj",
+  "intTorqueAngleAdj","TF_TORQ_PER_ADC_STEP_ADV","boolSocAuto","boolSocWh","boolSocVolts",
+  "CB_ADC_STEP_ESTIM","RB_BOOST_AT_ZERO_CADENCE","RB_BOOST_AT_ZERO_SPEED","boolDisplayType850C","STREET_MODE_THROTTLE_LEGAL",
+  "boolTemperatureSwitch","RB_eMTB_POWER","RB_eMTB_TORQUE","CB_SMOOTH_START_ENABLED","TF_SMOOTH_START_RAMP",
+  "boolTemperatureSensorType","CB_CRUISE_ENABLED","JCB_THROTTLE_MODE","JCB_THROTTLE_MODE_STREET","TF_ASS_LEVELS_5_PERCENT",
+  "boolAlternativeMiles","RB_PWM_18KHZ","RB_PWM_19KHZ","TF_OVERCURRENT_DELAY","boolMotorTypeTSDZ8",
+  "boolDisplayTypeEKD01","JCB_ASSIST_LEVEL_5_MODE"
+];
+
+function runComparison() {
+  if (!iniLines || !hexMap) return;
+  const tbody = document.getElementById('tableBody');
+  tbody.innerHTML = '';
+  document.getElementById('filters').style.display = 'flex';
+
+  let countOk = 0, countDiff = 0, countHexOnly = 0, countIniOnly = 0;
+  const usedIniIndices = new Set();
+
+  // Ajustement dynamique si le fichier INI a 155 lignes (sans boolUnitsMiles ni boolAssistStartupHybrid)
+  const shift = (iniLines.length === 155) ? -2 : 0;
+
+  for (const field of HEX_FIELDS) {
+    const hexVal = hexMap.has(field.addr) ? hexMap.get(field.addr) : null;
+    const addrStr = '0x' + field.addr.toString(16).toUpperCase();
+
+    if (!field.iniIdx) {
+      countHexOnly++;
+      tbody.innerHTML += `<tr class="status-hex-only" data-status="only">
+        <td class="mono">${addrStr}</td>
+        <td class="mono">${field.cName}</td>
+        <td>${field.jName}</td>
+        <td>—</td>
+        <td>—</td>
+        <td class="mono">${hexVal !== null ? hexVal : 'Absent'}</td>
+        <td>HEX uniquement (header)</td>
+      </tr>`;
+      continue;
+    }
+
+    const mappedIdx = field.iniIdx.map(i => (i >= 120) ? i + shift : i);
+    mappedIdx.forEach(i => usedIniIndices.add(i));
+    const rawIniVals = mappedIdx.map(i => iniLines[i] !== undefined ? iniLines[i] : 'N/A');
+    const expectedHex = rawIniVals.includes('N/A') ? null : field.calc(rawIniVals);
+    const isMatch = (hexVal !== null && expectedHex !== null && hexVal === expectedHex);
+
+    if (isMatch) countOk++; else countDiff++;
+
+    tbody.innerHTML += `<tr class="${isMatch ? 'status-ok' : 'status-diff'}" data-status="${isMatch ? 'ok' : 'diff'}">
+      <td class="mono">${addrStr}</td>
+      <td class="mono">${field.cName}</td>
+      <td>${field.jName} <small>(L.${mappedIdx.map(i=>i+1).join(',')})</small></td>
+      <td class="mono">${rawIniVals.join(' / ')}</td>
+      <td class="mono">${expectedHex !== null ? expectedHex : 'N/A'}</td>
+      <td class="mono">${hexVal !== null ? hexVal : 'Absent'}</td>
+      <td>${isMatch ? 'OK' : 'DIFFÉRENCE'}</td>
+    </tr>`;
+  }
+
+  for (let i = 0; i < iniLines.length; i++) {
+    if (!usedIniIndices.has(i)) {
+      countIniOnly++;
+      const label = INI_NAMES[(i >= 120) ? i - shift : i] || `Ligne INI #${i+1}`;
+      tbody.innerHTML += `<tr class="status-ini-only" data-status="only">
+        <td>—</td>
+        <td>—</td>
+        <td>${label} <small>(L.${i+1})</small></td>
+        <td class="mono">${iniLines[i]}</td>
+        <td>—</td>
+        <td>—</td>
+        <td>INI uniquement (flag redondant)</td>
+      </tr>`;
+    }
+  }
+
+  document.getElementById('summary').innerHTML = `
+    <span class="badge b-ok">Conformes : ${countOk}</span>
+    <span class="badge b-diff">Différences : ${countDiff}</span>
+    <span class="badge b-hex">HEX uniquement : ${countHexOnly}</span>
+    <span class="badge b-ini">INI uniquement : ${countIniOnly}</span>
+  `;
+}
+
+function filterRows(type, btn) {
+  document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('#tableBody tr').forEach(tr => {
+    if (type === 'all') tr.style.display = '';
+    else tr.style.display = (tr.dataset.status === type) ? '' : 'none';
+  });
+}
+</script>
+</body>
+</html>
