@@ -188,6 +188,7 @@
          ui8_smooth_start_counter_set = SMOOTH_START_RAMP_DEFAULT;
      }
      ui8_smooth_start_counter_set_temp = ui8_smooth_start_counter_set;
+     ui8_smooth_start_enabled = m_config.smooth_start_enabled;
  
      // Torque sensor ADC step table: [0] = standard step (46), [1] = advanced/calibrated step (34)
      ui8_pedal_torque_per_10_bit_ADC_step_x100_array[0] = m_config.pedal_torque_per_10_bit_adc_step_x100;
@@ -241,7 +242,9 @@
  
  void display_fill_rx_buffer(void)
  {
-     if (XMC_USIC_CH_RXFIFO_IsEmpty(CYBSP_DEBUG_UART_HW)) return;
+    if (ui8_received_package_flag) return; // do not overwrite a frame not yet processed
+
+    if (XMC_USIC_CH_RXFIFO_IsEmpty(CYBSP_DEBUG_UART_HW)) return;
  
      // Read incoming byte from OEM display (7-byte frame starting with RX_STX = 0x59)
      uint8_t ui8_byte_received = (uint8_t)XMC_USIC_CH_RXFIFO_GetData(CYBSP_DEBUG_UART_HW);

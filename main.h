@@ -24,7 +24,7 @@
 //#include "config.h"
 // Uncomment the line below to compile for VLCD5 / VLCD6 / XH18 / EKD01 displays
 // Leave commented to compile for 860C display
-// #define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
+#define USE_TSDZ8_VLCD5_VERSION   // !!!!!!!!!!!! must be before #include "common.h" 
 
 #include "common.h"
 #include "current_protection.h"
@@ -147,7 +147,7 @@
 
 // foc angle multiplier
 // TSDZ2 48 volt motor has inductance = 135uH and 8 poles;
-// It seems TSDZ8 motor has an inductance of 180 uH and 4 poles
+// It seems TSDZ8 motor has an inductance of 180 uH and 4 pair of poles
 // So, TSDZ2 uses a multiplier = 39, TSDZ8 should use 39 * 180 / 135 * 4 / 8 = 26  (foc is based on erps*L*I/V) 
 // I reduce it because erps should be 2X lower due to the reduced number of poles
 // note : with version O.2.X, this parameter is not used anymore because lead angle is dynamically optimised
@@ -389,7 +389,7 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 #include "config_tsdz8.h"
 
-#define MAIN_CONFIGURATOR_VERSION               6
+#define MAIN_CONFIGURATOR_VERSION               7
 #define SUB_CONFIGURATOR_VERSION                0
 
 // Flash storage addresses
