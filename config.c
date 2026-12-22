@@ -364,12 +364,9 @@ void init_extra_fields_config (){
         c_BATTERY_SOC_VOLTS_0_X10	=		(uint16_t)(m_config.battery_cells_number * ((float)m_config.li_ion_cell_volts_empty * 10));
     }
 
-    // battery voltage reset SOC percentage ; is defined in main.h from mbrusa TSDZ2
-    //#define BATTERY_VOLTAGE_RESET_SOC_PERCENT_X10   (uint16_t)((float)LI_ION_CELL_RESET_SOC_PERCENT * (float)(BATTERY_CELLS_NUMBER * 10))
-    // and LI_ION_CELL_RESET_SOC_PERCENT = 4.10
-    #define LI_ION_CELL_RESET_SOC_PERCENT 4.10
-    c_BATTERY_VOLTAGE_RESET_SOC_PERCENT_X10 = (uint16_t)((float) LI_ION_CELL_RESET_SOC_PERCENT * (float) (m_config.battery_cells_number *10 ));
-
+    // Battery voltage threshold for automatic SOC reset
+    c_BATTERY_VOLTAGE_RESET_SOC_PERCENT_X10 = (uint16_t)(m_config.battery_cells_number * ((float)m_config.li_ion_cell_reset_soc_percent * 10));
+    
     // cruise threshold (speed limit min km/h x10)
     c_CRUISE_THRESHOLD_SPEED_X10 = m_config.cruise_threshold_speed * 10;
     #define CRUISE_THRESHOLD_SPEED_X10_DEFAULT		80
@@ -420,23 +417,11 @@ void init_extra_fields_config (){
 
     ui8_assist_without_pedal_rotation_threshold = m_config.assistance_without_pedal_rotation_threshold; // ASSISTANCE_WITHOUT_PEDAL_ROTATION_THRESHOLD;
     
-    ui16_actual_battery_capacity = (uint16_t)(((uint32_t) m_config.target_max_battery_capacity *
-                         m_config.actual_battery_voltage_percent) / 100); // TARGET_MAX_BATTERY_CAPACITY * ACTUAL_BATTERY_CAPACITY_PERCENT) / 100);
- 
     ui8_motor_deceleration = m_config.motor_deceleration;// MOTOR_DECELERATION;
 
     //ui8_pedal_torque_per_10_bit_ADC_step_calc_x100 = c_PEDAL_TORQUE_PER_10_BIT_ADC_STEP_CALC_X100;  //
     ui16_adc_pedal_torque_offset = m_config.pedal_torque_adc_offset;// PEDAL_TORQUE_ADC_OFFSET;      // 150
     ui16_adc_pedal_torque_offset_init = m_config.pedal_torque_adc_offset;// PEDAL_TORQUE_ADC_OFFSET; // 150
-    //ui16_adc_pedal_torque_offset_cal =  m_config.pedal_torque_adc_offset;//PEDAL_TORQUE_ADC_OFFSET;  // 150
-    //mstrens adapt min and max depending if calibrated or not
-    if (m_config.torque_sensor_calibrated) {
-        ui16_adc_pedal_torque_offset_min = m_config.pedal_torque_adc_offset - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; 
-        ui16_adc_pedal_torque_offset_max = m_config.pedal_torque_adc_offset ; // mstrens : offset_init may not exceed offset
-    } else {
-        ui16_adc_pedal_torque_offset_min = 140 ; // it is expected that offset is always within those limits
-        ui16_adc_pedal_torque_offset_max = 270 ; 
-    }
     ui8_torque_sensor_calibrated = m_config.torque_sensor_calibrated;// TORQUE_SENSOR_CALIBRATED;
  
      ui8_wheel_speed_max_array[0] = m_config.wheel_max_speed;

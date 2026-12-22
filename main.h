@@ -217,7 +217,7 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define MOTOR_ROTOR_INTERPOLATION_MIN_ERPS      5 // it was 10 for tsdz2 that used 8 poles; tsdz8 uses 4 poles so erps is 2 smaller
 
 // adc torque offset gap value for error
-#define ADC_TORQUE_SENSOR_OFFSET_THRESHOLD		60 // was 30 for TSDZ2; changed to 60 for TSDZ8 because some motors have lot of difference depending on pedal position
+#define ADC_TORQUE_SENSOR_OFFSET_THRESHOLD		40 // was 30 for TSDZ2; changed to 60 for TSDZ8 because some motors have lot of difference depending on pedal position
 
 // Torque sensor values
 #define ADC_TORQUE_SENSOR_OFFSET_DEFAULT		170 // from 860c // changed by mstrens for TSDZ8; it was 150 for TSDZ2

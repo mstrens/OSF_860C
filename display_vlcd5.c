@@ -192,7 +192,7 @@
      ui8_pedal_torque_knee_adc_percent = m_config.pedal_torque_adc_range_adj; // knee point percentage (1..34%)
      ui16_adc_pedal_torque_offset_set = m_config.pedal_torque_adc_offset;
      ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
-     ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ui8_adc_pedal_torque_offset_adj;
+     ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
      ui16_adc_pedal_torque_range = m_config.pedal_torque_adc_max - m_config.pedal_torque_adc_offset;
      if (ui16_adc_pedal_torque_range > 0U) {
          ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range;
@@ -324,7 +324,7 @@
      }
 
      // VLCD5 cruise: target speed is given by the assist level (CRUISE_TARGET_SPEED_LEVEL_x, in km/h).
-     // The motor core latches it when cruise engages; later level changes only apply at the next engagement.
+     // The target follows assist level changes while cruise is active.
      ui16_wheel_speed_target_received_x10 = (uint16_t)ui8_riding_mode_parameter_array[CRUISE_MODE - 1][ui8_assist_level] * 10U; 
 
     // 4. Throttle configuration mapping (Street vs Offroad)
@@ -648,6 +648,8 @@
                         } else {
                             if (ui8_walk_assist_flag) m_configuration_variables.ui8_riding_mode = ui8_riding_mode_temp;
                             ui8_walk_assist_flag = 0;
+                            ui8_walk_assist_flag = 0;
+                            ui8_walk_assist_debounce_flag = 0;
                             ui8_walk_assist_speed_flag = 0;
                         }
                     }
@@ -710,7 +712,7 @@
         ui8_received_package_flag = 0;
     }
 
-    // Safety: cut assistance if UART connection is lost for > 300ms
+    // Safety: cut assistance if UART connection is lost for > 400ms
     if (no_rx_counter > 3) {
         ui8_assist_level = OFF;
         ui8_assist_level_flag = 0;
@@ -752,11 +754,19 @@ static uint8_t map_system_state_to_oem_fault(void)
     if (state & ERROR_THROTTLE)            return c_ERROR_THROTTLE;
     if (state & ERROR_TORQUE_SENSOR)       return c_ERROR_TORQUE_SENSOR;
     if (state & ERROR_CADENCE_SENSOR)      return c_ERROR_CADENCE_SENSOR;
-    if (state & ERROR_SPEED_SENSOR)        return c_ERROR_SPEED_SENSOR;
-    if (state & ERROR_FATAL)               return c_ERROR_OVERVOLTAGE;
+    if (state & ERROR_SPEED_SENSOR)        return c_ERROR_SPEED_SENSOR; //
+    if (state & ERROR_FATAL)               return c_ERROR_MOTOR_CHECK ; // 9
 
     return NO_FAULT;
 }
+
+
+// Division protected against 0: result 0 is sent as 0x0707 (= value 0 on the VLCD5)
+static inline uint16_t div_or_zero(uint16_t ui16_num, uint16_t ui16_den)
+{
+    return (ui16_den != 0U) ? (uint16_t)(ui16_num / ui16_den) : 0U;
+}
+
 
 void display_send_tx(void)
 {
@@ -858,11 +868,10 @@ void display_send_tx(void)
         if ((ui8_display_data_on_startup) && (!ui8_startup_flag)) {
             if (ui8_display_data_on_startup == 1) {
                 ui16_display_data = (m_config.units_type == MILES)
-                    ? (ui16_display_data_factor / ui16_battery_SOC_percentage_x10) * 10U
-                    : (ui16_display_data_factor / ui16_battery_SOC_percentage_x10);
+                        ? (div_or_zero(ui16_display_data_factor, ui16_battery_SOC_percentage_x10)) * 10U : (div_or_zero(ui16_display_data_factor, ui16_battery_SOC_percentage_x10));
             } else {
                 ui16_battery_voltage_calibrated_x10 = (ui16_battery_voltage_filtered_x10 * m_config.actual_battery_voltage_percent) / 100U;
-                ui16_display_data = ui16_display_data_factor / ui16_battery_voltage_calibrated_x10;
+                ui16_display_data = div_or_zero(ui16_display_data_factor, ui16_battery_voltage_calibrated_x10);
             }
         } else if ((ui8_menu_counter <= ui8_delay_display_function) && (ui8_menu_index > 0U)) {
             if ((ui8_assist_level < 2) || (ui8_display_alternative_lights_configuration)) {
@@ -875,28 +884,20 @@ void display_send_tx(void)
             }
         } else {
             switch (ui8_data_index_array[ui8_data_index]) {
-                case 0: ui16_display_data = ui16_display_data_factor / (ui8_temp_celcius * 10U); break; // internal MCU temp (°C)
-                case 1: ui16_display_data = (m_config.units_type == MILES) ? (ui16_display_data_factor / ui16_battery_SOC_percentage_x10) * 10U : (ui16_display_data_factor / ui16_battery_SOC_percentage_x10); break; // SOC (%)
-                case 2: ui16_battery_voltage_calibrated_x10 = (ui16_battery_voltage_filtered_x10 * m_config.actual_battery_voltage_percent) / 100U; ui16_display_data = ui16_display_data_factor / ui16_battery_voltage_calibrated_x10; break; // Battery V
-                case 3: ui16_display_data = ui16_display_data_factor / ui8_battery_current_filtered_x10; break; // Battery A
-                case 4: ui16_battery_power_filtered_x10 = filter(ui16_battery_power_x10, ui16_battery_power_filtered_x10, 13); ui16_display_data = (m_config.units_type == MILES) ? (ui16_display_data_factor / ui16_battery_power_filtered_x10) : (ui16_display_data_factor / (ui16_battery_power_filtered_x10 / 10U)); break; // Battery W
-                case 5: ui16_display_data = ui16_display_data_factor / (ui16_adc_throttle >> 2); break; // Throttle raw ADC
-                case 6: ui16_display_data = ui16_display_data_factor / ui16_adc_pedal_torque; break; // Torque raw ADC
-                case 7: ui16_display_data = (ui8_pedal_cadence_RPM > 99 && m_config.units_type != MILES) ? (ui16_display_data_factor / ui8_pedal_cadence_RPM) : (ui16_display_data_factor / ui8_pedal_cadence_RPM) * 10U; break; // Cadence RPM
-                case 8: ui16_human_power_filtered_x10 = filter(human_power_x10, ui16_human_power_filtered_x10, 13); ui16_display_data = ui16_display_data_factor / (ui16_human_power_filtered_x10 / 10U); break; // Human power W
-                case 9: ui16_display_data = ui16_display_data_factor / ui16_adc_pedal_torque_delta; break; // Normalized torque delta
-                case 10: ui16_display_data = (m_config.units_type == MILES) ? (ui16_display_data_factor / (uint16_t)ui32_wh_x10) : (ui16_display_data_factor / (uint16_t)(ui32_wh_x10 / 10U)); break; // Wh consumed
-                case 11: ui16_display_data = ui16_display_data_factor / ui16_motor_speed_erps; break; // Motor eRPS
-                case 12: {
-                    ui16_duty_cycle_percent = (uint16_t)((((ui16_g_duty_cycle + 0x80) >> 8) * 100U) / PWM_DUTY_CYCLE_MAX);
-                    if (ui16_duty_cycle_percent > 1U) {
-                        ui16_duty_cycle_percent--;
-                    } else {
-                        ui16_duty_cycle_percent = 1U;
-                    }   
-                    ui16_display_data = (ui16_display_data_factor / ui16_duty_cycle_percent) * 10U;
-                    break; // Duty cycle %
-                }    
+                case 0: ui16_display_data = div_or_zero(ui16_display_data_factor, (ui8_temp_celcius * 10U)); break; // internal MCU temp (°C)
+                case 1: ui16_display_data = (m_config.units_type == MILES) ? (div_or_zero(ui16_display_data_factor, ui16_battery_SOC_percentage_x10)) * 10U : (div_or_zero(ui16_display_data_factor, ui16_battery_SOC_percentage_x10)); break; // SOC (%)
+                case 2: ui16_battery_voltage_calibrated_x10 = (ui16_battery_voltage_filtered_x10 * m_config.actual_battery_voltage_percent) / 100U; ui16_display_data = div_or_zero(ui16_display_data_factor, ui16_battery_voltage_calibrated_x10); break; // Battery V
+                case 3: ui16_display_data = div_or_zero(ui16_display_data_factor, ui8_battery_current_filtered_x10); break; // Battery A
+                case 4: ui16_battery_power_filtered_x10 = filter(ui16_battery_power_x10, ui16_battery_power_filtered_x10, 13); ui16_display_data = (m_config.units_type == MILES) ? (div_or_zero(ui16_display_data_factor, ui16_battery_power_filtered_x10)) : (div_or_zero(ui16_display_data_factor, (ui16_battery_power_filtered_x10 / 10U))); break; // Battery W
+                case 5: ui16_display_data = div_or_zero(ui16_display_data_factor, (ui16_adc_throttle >> 2)); break; // Throttle raw ADC
+                case 6: ui16_display_data = div_or_zero(ui16_display_data_factor, ui16_adc_pedal_torque); break; // Torque raw ADC
+                case 7: ui16_display_data = (ui8_pedal_cadence_RPM > 99 && m_config.units_type != MILES) ? (div_or_zero(ui16_display_data_factor, ui8_pedal_cadence_RPM)) : (div_or_zero(ui16_display_data_factor, ui8_pedal_cadence_RPM)) * 10U; break; // Cadence RPM
+                case 8: ui16_human_power_filtered_x10 = filter(human_power_x10, ui16_human_power_filtered_x10, 13); ui16_display_data = div_or_zero(ui16_display_data_factor, (ui16_human_power_filtered_x10 / 10U)); break; // Human power W
+                case 9: ui16_display_data = div_or_zero(ui16_display_data_factor, ui16_adc_pedal_torque_delta); break; // Normalized torque delta
+                case 10: ui16_display_data = (m_config.units_type == MILES) ? (div_or_zero(ui16_display_data_factor, (uint16_t)ui32_wh_x10)) : (div_or_zero(ui16_display_data_factor, (uint16_t)(ui32_wh_x10 / 10U))); break; // Wh consumed
+                case 11: ui16_display_data = div_or_zero(ui16_display_data_factor, ui16_motor_speed_erps); break; // Motor eRPS
+                case 12: ui16_duty_cycle_percent = (uint16_t)((((ui16_g_duty_cycle + 0x80) >> 8) * 100U) / PWM_DUTY_CYCLE_MAX); ui16_display_data = (div_or_zero(ui16_display_data_factor, ui16_duty_cycle_percent)) * 10U; break; // Duty cycle %
+                default: break;                   
             }
         }
 
@@ -1092,6 +1093,8 @@ static uint16_t read_battery_soc(void)
 static uint16_t calc_battery_soc_x10(uint16_t offset, uint16_t step, uint16_t max_v, uint16_t min_v)
 {
     uint16_t cell_v = (ui16_battery_voltage_soc_filtered_x10 * 10U) / m_config.battery_cells_number;
+    if (cell_v <= min_v) return offset; 
+    if (cell_v >= max_v) return offset + step;
     return (uint16_t)(offset + (step * (cell_v - min_v) / (max_v - min_v + 8U)));
 }
 

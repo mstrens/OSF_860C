@@ -113,8 +113,8 @@ uint8_t ui8_pedal_cadence_RPM_previous = 0;
 uint16_t ui16_adc_pedal_torque_offset = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
 uint16_t ui16_adc_pedal_torque_offset_init = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
 uint16_t ui16_adc_pedal_torque_offset_set = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
-uint16_t ui16_adc_pedal_torque_offset_min = ADC_TORQUE_SENSOR_OFFSET_DEFAULT - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; // 120
-uint16_t ui16_adc_pedal_torque_offset_max = ADC_TORQUE_SENSOR_OFFSET_DEFAULT; // in new logic init may not exceed offset
+uint16_t ui16_adc_pedal_torque_offset_min = ADC_TORQUE_SENSOR_OFFSET_DEFAULT - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; // 170-40
+uint16_t ui16_adc_pedal_torque_offset_max = ADC_TORQUE_SENSOR_OFFSET_DEFAULT + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; // 170+40
 static uint8_t ui8_adc_pedal_torque_offset_error = 0;
 uint8_t ui8_adc_pedal_torque_offset_adj = 0; // deadzone threshold in normalized torque units (0..160)
 uint16_t ui16_adc_pedal_torque_range = 160;
@@ -714,7 +714,8 @@ static void apply_torque_assist(void)
     // Check for assist without pedal rotation when cadence is 0
     if (ui8_assist_without_pedal_rotation_enabled) {
         if ((ui8_pedal_cadence_RPM == 0U) &&
-            (ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold))) {
+            (ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold)) &&
+            (ui16_adc_pedal_torque_delta > 40) ) {  // for safety, due to possible offset error on torque sensor, I increase the margin.
             ui8_pedal_cadence_RPM = 1;
         }
     }
@@ -1734,7 +1735,7 @@ static void ebike_control_lights(void)
 #define BRAKING_FLASH_ON_COUNTER_MAX      1
 #define BRAKING_FLASH_OFF_COUNTER_MAX     1
 
-    static uint8_t ui8_default_flash_state;
+    //static uint8_t ui8_default_flash_state; // there is another global variable. we must use the global variable
     static uint8_t ui8_default_flash_state_counter; // increments every function call -> 100 ms
     static uint8_t ui8_braking_flash_state;
     static uint8_t ui8_braking_flash_state_counter;
