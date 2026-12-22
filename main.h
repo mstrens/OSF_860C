@@ -462,7 +462,7 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // Misc OEM constants
 #define ODOMETER_COMPENSATION                   0
-#define ZERO_ODOMETER_COMPENSATION              100000000
+//#define ZERO_ODOMETER_COMPENSATION              100000000 // not used anymore
 #define ASSISTANCE_WITH_ERROR_ENABLED           0
 #define AVAILABLE_FOR_FUTURE_USE                0
 

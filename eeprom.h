@@ -30,7 +30,7 @@ typedef struct _configuration_variables
     uint8_t  ui8_soc_percent_calculation;
 } struct_configuration_variables;
 
-extern volatile struct_configuration_variables m_configuration_variables;
+extern struct_configuration_variables m_configuration_variables;
 
 void m_configuration_init(void);
 void EEPROM_init(void);

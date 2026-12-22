@@ -472,10 +472,10 @@ void init_extra_fields_config (){
     // array for riding parameters
     //	{POWER_ASSIST_LEVEL_OFF, POWER_ASSIST_LEVEL_ECO, POWER_ASSIST_LEVEL_TOUR, POWER_ASSIST_LEVEL_SPORT, POWER_ASSIST_LEVEL_TURBO},
     ui8_riding_mode_parameter_array[0][0] = 0;
-    ui8_riding_mode_parameter_array[0][1] = m_config.power_assist_level_1 >> 1;
-    ui8_riding_mode_parameter_array[0][2] = m_config.power_assist_level_2 >> 1;
-    ui8_riding_mode_parameter_array[0][3] = m_config.power_assist_level_3 >> 1;
-    ui8_riding_mode_parameter_array[0][4] = m_config.power_assist_level_4 >> 1; 
+    ui8_riding_mode_parameter_array[0][1] = m_config.power_assist_level_1;
+    ui8_riding_mode_parameter_array[0][2] = m_config.power_assist_level_2;
+    ui8_riding_mode_parameter_array[0][3] = m_config.power_assist_level_3;
+    ui8_riding_mode_parameter_array[0][4] = m_config.power_assist_level_4; 
     //	{TORQUE_ASSIST_LEVEL_0, TORQUE_ASSIST_LEVEL_1, TORQUE_ASSIST_LEVEL_2, TORQUE_ASSIST_LEVEL_3, TORQUE_ASSIST_LEVEL_4},
     ui8_riding_mode_parameter_array[1][0] = 0;
     ui8_riding_mode_parameter_array[1][1] = m_config.torque_assist_level_1;
@@ -496,10 +496,10 @@ void init_extra_fields_config (){
     ui8_riding_mode_parameter_array[3][4] = m_config.emtb_assist_level_4; 
 //	{POWER_ASSIST_LEVEL_OFF, POWER_ASSIST_LEVEL_ECO, POWER_ASSIST_LEVEL_TOUR, POWER_ASSIST_LEVEL_SPORT, POWER_ASSIST_LEVEL_TURBO},
     ui8_riding_mode_parameter_array[4][0] = 0;
-    ui8_riding_mode_parameter_array[4][1] = m_config.power_assist_level_1 >> 1;
-    ui8_riding_mode_parameter_array[4][2] = m_config.power_assist_level_2 >> 1;
-    ui8_riding_mode_parameter_array[4][3] = m_config.power_assist_level_3 >> 1;
-    ui8_riding_mode_parameter_array[4][4] = m_config.power_assist_level_4 >> 1; 
+    ui8_riding_mode_parameter_array[4][1] = m_config.power_assist_level_1;
+    ui8_riding_mode_parameter_array[4][2] = m_config.power_assist_level_2;
+    ui8_riding_mode_parameter_array[4][3] = m_config.power_assist_level_3;
+    ui8_riding_mode_parameter_array[4][4] = m_config.power_assist_level_4; 
 //	{CRUISE_TARGET_SPEED_LEVEL_0, CRUISE_TARGET_SPEED_LEVEL_1, CRUISE_TARGET_SPEED_LEVEL_2, CRUISE_TARGET_SPEED_LEVEL_3, CRUISE_TARGET_SPEED_LEVEL_4},
     ui8_riding_mode_parameter_array[5][0] = 0;
     ui8_riding_mode_parameter_array[5][1] = m_config.cruise_target_speed_level_1;
@@ -691,3 +691,8 @@ void upload_m_config(){
     } // end of good config version
 }
 #endif
+
+/* Several parameters are not used anymore but are still here for compatibility with javaconfigurator
+MOTOR_BLOCKED_*, STARTUP_BOOST_*, GLOBAL_OFFSET_ANGLE, FOC_ANGLE_MULTIPLIER, MOTOR_TYPE
+ ASSISTANCE_WITHOUT_PEDAL_ROTATION_THRESHOLD et ASSIST_THROTTLE_MIN/MAX
+*/

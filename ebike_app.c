@@ -201,7 +201,8 @@ uint8_t ui8_throttle_max = ADC_THROTTLE_MAX_VALUE;
 
 // Cruise control
 static uint8_t ui8_cruise_PID_initialize = 1;
-static uint16_t ui16_wheel_speed_target_received_x10 = 0;
+
+uint16_t ui16_wheel_speed_target_received_x10 = 0; // set by display driver; 0 = maintain current speed at cruise engagement
 uint8_t ui8_cruise_legal = 0;
 
 // Walk assist
@@ -921,7 +922,12 @@ static void apply_cruise(void)
                 ui16_wheel_speed_target_x10 = ui16_wheel_speed_x10; // maintain current speed
             }
         }
-
+ 
+        // Target given by the display (VLCD5: assist level) follows level changes while cruising
+        if (ui16_wheel_speed_target_received_x10) {
+            ui16_wheel_speed_target_x10 = ui16_wheel_speed_target_received_x10;
+        }
+    
         i16_error = (ui16_wheel_speed_target_x10 - ui16_wheel_speed_x10);
         i16_integral = i16_integral + i16_error;
         if (i16_integral > CRUISE_PID_INTEGRAL_LIMIT) i16_integral = CRUISE_PID_INTEGRAL_LIMIT;
@@ -1714,6 +1720,11 @@ static void check_system(void)
         }
     }
 }
+
+
+// Blink phase of the lights patterns, also used by display drivers (blinking of function code)
+uint8_t ui8_default_flash_state = 0;
+
 
 // External lights & brake-light patterns (0..8)
 static void ebike_control_lights(void)

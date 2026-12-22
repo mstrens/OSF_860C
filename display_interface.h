@@ -40,6 +40,8 @@
  extern uint8_t  ui8_walk_assist_speed_flag;
  extern uint8_t  ui8_cruise_legal;
  
+ extern uint16_t ui16_wheel_speed_target_received_x10; // cruise target speed x10 (0 = maintain current speed)
+ 
  extern uint8_t  ui8_assist_without_pedal_rotation_enabled;
  extern uint8_t  ui8_assist_without_pedal_rotation_threshold;
  extern uint8_t  ui8_assist_with_error_enabled;
@@ -100,6 +102,7 @@ extern uint8_t  ui8_duty_cycle_ramp_down_inverse_step_default;
  extern uint16_t ui16_battery_voltage_filtered_x1000;
  extern uint16_t ui16_adc_battery_voltage_filtered;
  extern uint8_t  ui8_battery_current_filtered_x5;
+ extern uint8_t  ui8_default_flash_state; // blink phase (toggled by ebike_control_lights)
  extern uint8_t  ui8_motor_current_filtered_x5;
  extern uint8_t  ui8_adc_battery_current_max;
  

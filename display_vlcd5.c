@@ -19,7 +19,7 @@
  #include "common.h"
  #include "current_protection.h"
  
- volatile struct_configuration_variables m_configuration_variables;
+ struct_configuration_variables m_configuration_variables;
  
  struct_configuration_variables* get_configuration_variables(void)
  {
@@ -69,7 +69,7 @@
  static uint8_t ui8_startup_flag = 0;
  static uint16_t ui16_oem_wheel_speed_time = 0;
  static uint8_t ui8_oem_wheel_diameter = 0;
- uint32_t ui32_odometer_compensation_mm = ZERO_ODOMETER_COMPENSATION;
+ //uint32_t ui32_odometer_compensation_mm = ZERO_ODOMETER_COMPENSATION; // not used anymore
  
  // Battery & SOC
  static uint16_t ui16_battery_voltage_filtered_x10 = 0;
@@ -137,16 +137,6 @@
     upload_m_config();       // Load Java Configurator parameters from Flash (if main_version matches)
      m_configuration_init();  // Load persistent display settings from Flash EEPROM (or initialize defaults)
      init_extra_fields_config();
- 
-     // Restore full 0..249 encoded range for Power Assist LUT (remove >> 1 from legacy init_extra_fields_config)
-     ui8_riding_mode_parameter_array[0][1] = (uint8_t)m_config.power_assist_level_1;
-     ui8_riding_mode_parameter_array[0][2] = (uint8_t)m_config.power_assist_level_2;
-     ui8_riding_mode_parameter_array[0][3] = (uint8_t)m_config.power_assist_level_3;
-     ui8_riding_mode_parameter_array[0][4] = (uint8_t)m_config.power_assist_level_4;
-     ui8_riding_mode_parameter_array[4][1] = (uint8_t)m_config.power_assist_level_1;
-     ui8_riding_mode_parameter_array[4][2] = (uint8_t)m_config.power_assist_level_2;
-     ui8_riding_mode_parameter_array[4][3] = (uint8_t)m_config.power_assist_level_3;
-     ui8_riding_mode_parameter_array[4][4] = (uint8_t)m_config.power_assist_level_4;
  
      // Minimum menu display delay of 7.0s for VLCD6 / 850C / EKD01 displays
      if ((m_config.enable_vlcd6) || (m_config.enable_850c) || (m_config.enable_ekd01)) {
@@ -332,8 +322,12 @@
              ui8_riding_mode_parameter = ui8_riding_mode_parameter_array[CADENCE_ASSIST_MODE - 1][ui8_assist_level];
          }
      }
- 
-     // 4. Throttle configuration mapping (Street vs Offroad)
+
+     // VLCD5 cruise: target speed is given by the assist level (CRUISE_TARGET_SPEED_LEVEL_x, in km/h).
+     // The motor core latches it when cruise engages; later level changes only apply at the next engagement.
+     ui16_wheel_speed_target_received_x10 = (uint16_t)ui8_riding_mode_parameter_array[CRUISE_MODE - 1][ui8_assist_level] * 10U; 
+
+    // 4. Throttle configuration mapping (Street vs Offroad)
      uint8_t throttle_mode = m_config.throttle_mode ? ui8_throttle_mode_array[street] : DISABLED;
      ui8_optional_ADC_function = (throttle_mode != DISABLED) ? THROTTLE_CONTROL : NOT_IN_USE;
      ui8_throttle_feature_enabled = (throttle_mode != DISABLED) ? 1 : 0;
@@ -723,17 +717,27 @@
     }
 }
 
-static uint8_t map_system_state_to_oem_fault(void)
+
+static uint8_t ui8_config_version_error = 0;
+
+// Verify that Flash configuration version matches firmware MAIN_CONFIGURATOR_VERSION.
+// Called on every display_send_tx(), even when no display is connected, so that the motor stays blocked.
+static void check_config_version(void)
 {
-    // Verify that Flash configuration version matches firmware MAIN_CONFIGURATOR_VERSION
     #if (USE_CONFIG_FROM_COMPILATION != 1)
     uint16_t *pConfig = (uint16_t *)ADDRESS_OF_M_CONFIG_FLASH;
     if (*pConfig != m_config.main_version) {
+        ui8_config_version_error = 1;
         ui8_m_system_state |= ERROR_FATAL; // block motor
-        return c_ERROR_MOTOR_CHECK;        // E09 on VLCD5 (E08 blinking on XH18)
     }
     #endif
+}
 
+static uint8_t map_system_state_to_oem_fault(void)
+{
+    if (ui8_config_version_error) {
+        return c_ERROR_MOTOR_CHECK;        // E09 on VLCD5 (E08 blinking on XH18)
+    }
     // XMC1302 internal MCU temperature check (TSDZ8 has no external motor temperature sensor)
     uint32_t temp_k = XMC_SCU_CalcTemperature();
     ui8_temp_celcius = (temp_k > 273U) ? (uint8_t)(temp_k - 273U) : 0;
@@ -756,6 +760,7 @@ static uint8_t map_system_state_to_oem_fault(void)
 
 void display_send_tx(void)
 {
+    check_config_version();
     static uint8_t ui8_soc_saved_at_shutdown = 0;
     if ((ui8_voltage_shutdown_flag) && (!ui8_soc_saved_at_shutdown)) {
         ui8_soc_saved_at_shutdown = 1;
@@ -833,7 +838,14 @@ void display_send_tx(void)
         if (m_config.enable_ekd01) {
             ui8_display_function_code = (ui8_menu_index == 3) ? 4 : ui8_menu_index;
         }
-        ui8_tx_buffer[5] = ui8_display_function_code;
+
+        if ((!ui8_menu_flag) && (ui8_menu_index > 0U)
+            && ((m_configuration_variables.ui8_set_parameter_enabled) || (ui8_assist_level == OFF))) {
+            // waiting for validation: blink the function code
+            ui8_tx_buffer[5] = ui8_default_flash_state ? ui8_display_function_code : CLEAR_DISPLAY;
+        } else {
+            ui8_tx_buffer[5] = ui8_display_function_code;
+        }
     } else {
         ui8_tx_buffer[5] = CLEAR_DISPLAY;
     }
@@ -875,8 +887,16 @@ void display_send_tx(void)
                 case 9: ui16_display_data = ui16_display_data_factor / ui16_adc_pedal_torque_delta; break; // Normalized torque delta
                 case 10: ui16_display_data = (m_config.units_type == MILES) ? (ui16_display_data_factor / (uint16_t)ui32_wh_x10) : (ui16_display_data_factor / (uint16_t)(ui32_wh_x10 / 10U)); break; // Wh consumed
                 case 11: ui16_display_data = ui16_display_data_factor / ui16_motor_speed_erps; break; // Motor eRPS
-                case 12: ui16_duty_cycle_percent = (uint16_t)((((ui16_g_duty_cycle + 0x80) >> 8) * 100U) / PWM_DUTY_CYCLE_MAX); ui16_display_data = (ui16_display_data_factor / ui16_duty_cycle_percent) * 10U; break; // Duty cycle %
-                default: break;
+                case 12: {
+                    ui16_duty_cycle_percent = (uint16_t)((((ui16_g_duty_cycle + 0x80) >> 8) * 100U) / PWM_DUTY_CYCLE_MAX);
+                    if (ui16_duty_cycle_percent > 1U) {
+                        ui16_duty_cycle_percent--;
+                    } else {
+                        ui16_duty_cycle_percent = 1U;
+                    }   
+                    ui16_display_data = (ui16_display_data_factor / ui16_duty_cycle_percent) * 10U;
+                    break; // Duty cycle %
+                }    
             }
         }
 
