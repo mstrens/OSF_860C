@@ -393,6 +393,40 @@ void ebike_app_controller(void) // is called every 25ms by main()
     #endif
 }
 
+// ---------------------------------------------------------------------------
+// Motor thermal model (the motor has no temperature sensor). See note 9 and the CPROT_THERMAL_xxx settings in current_protection.h.
+// The state is an IIR of ui32_Imag2_filt (|I|^2 of the phase current, Id included) with tau of about 410 s. When it gets high,
+// the phase current regulation limit (ui32_imag2_regul_max, systick.c) goes down progressively from CURRENT_REG2 (40 A)
+// to the continuous current ui16_thermal_i_cont_counts. The battery current then follows. The state is lost at power off.
+// ---------------------------------------------------------------------------
+volatile uint16_t ui16_thermal_i_cont_counts = CPROT_THERMAL_I_CONT_COUNTS;
+uint32_t ui32_thermal_state_q = 0;             // IIR state (|I|^2 >> CPROT_THERMAL_INPUT_SHIFT, x 2^CPROT_THERMAL_SHIFT)
+uint8_t  ui8_thermal_derate_percent = 100;     // phase current limit in % of the normal one (100 = no derating)
+
+static void update_motor_thermal_model(void) // called every 25 ms
+{
+    uint32_t ui32_input = ui8_motor_enabled ? (ui32_Imag2_filt >> CPROT_THERMAL_INPUT_SHIFT) : 0U;
+    ui32_thermal_state_q = (uint32_t)((int32_t)ui32_thermal_state_q + (int32_t)ui32_input - (int32_t)(ui32_thermal_state_q >> CPROT_THERMAL_SHIFT));
+
+    uint32_t ui32_nominal = (uint32_t) CPROT_PHASE_NOMINAL_COUNTS;   // normal limit of the phase current amplitude (counts)
+    uint32_t ui32_cont = ui16_thermal_i_cont_counts;
+    uint32_t ui32_limit = ui32_nominal;                               // phase current limit (amplitude, counts)
+
+    if ((ui32_cont > 0U) && (ui32_cont < ui32_nominal)) {
+        uint32_t ui32_x = ui32_thermal_state_q >> CPROT_THERMAL_SHIFT;
+        uint32_t ui32_full = (ui32_cont * ui32_cont) >> CPROT_THERMAL_INPUT_SHIFT;      // state reached at the continuous current
+        uint32_t ui32_start = (ui32_full * CPROT_THERMAL_START_PERCENT) / 100U;
+        if (ui32_x >= ui32_full) {
+            ui32_limit = ui32_cont;
+        }
+        else if (ui32_x > ui32_start) {
+            ui32_limit = ui32_nominal - (((ui32_nominal - ui32_cont) * (ui32_x - ui32_start)) / (ui32_full - ui32_start));
+        }
+    }
+    ui32_imag2_regul_max = ui32_limit * ui32_limit;                    // equal to CURRENT_REG2 when there is no derating
+    ui8_thermal_derate_percent = (uint8_t)((ui32_limit * 100U) / ui32_nominal);
+}
+
 static void ebike_control_motor(void) // is called every 25ms by ebike_app_controller()
 {
     // Reset control variables (safety)
@@ -403,6 +437,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 
     // Recalculate current limits as battery voltage changes
     update_current_limits();
+ 
+    // Motor thermal model (lowers the phase current regulation limit when the motor is loaded for a long time)
+    update_motor_thermal_model();
 
     // Field weakening permission: speed condition, lead amount, ramps and Id limits are in systick.c (update_field_weakening).
     // Permission is released only after FW_RELEASE_CYCLES x 25 ms without request so a short dip does not stop FW.
@@ -410,8 +447,7 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
         const uint8_t FW_RELEASE_CYCLES = 4;
         static uint8_t ui8_fw_release_counter = 0;
         if ((ui8_field_weakening_feature_enabled)
-            && (ui8_adc_battery_current_filtered < ui8_controller_adc_battery_current_target)
-            && (!ui8_adc_throttle_assist)) {
+            && (ui8_adc_battery_current_filtered < ui8_controller_adc_battery_current_target)) { 
             ui8_fw_release_counter = FW_RELEASE_CYCLES;
             ui8_field_weakening_enabled = 1;
         }

@@ -10,8 +10,9 @@
  * | Priority   | Type    | Field used                       | Compared to (value)                                  | Delay       | Field   |   Checked    |Code | Note |
  * |            |         |                                  |                                                      |             | calc. in|   in    Freq |     |      |
  * +------------+---------+----------------------------------+------------------------------------------------------+-------------+---------+--------------+-----+------|
- * | regulation | phase   | ui32_Imag2_reg                   | > ui32_imag2_regul_max = CURRENT_REG2 (1000^2, 40 A) | none        |   ISR1  | systick 1 kHz| -   |  1   |
+ * | regulation | phase   | ui32_Imag2_reg                   | > ui32_imag2_regul_max = CURRENT_REG2 (40 A, note 9) | none        |   ISR1  | systick 1 kHz| -   |  1   |
  * | regulation | battery | ui8_adc_battery_current_filtered | > ui8_controller_adc_battery_current_target(21A var.)| none        |   ISR1  | systick 1 kHz| -   |  2   |
+ * | regulation | phase   | ui32_thermal_state_q (IIR Imag2) | > (80% I cont)^2 : regul_max lowered (note 9)        | tau 410 s   | ebike   | ebike 25 ms  | -   | 9    |
  * +------------+---------+----------------------------------+------------------------------------------------------+-------------+---------+--------------+-----+------|
  * | soft       | phase   | ui32_Imag2_filt                  | > CURRENT_RMS_WARN2 (1300^2, 52 A)                   | > 100 ms    |   ISR1  | systick 1 kHz| 112 |  3   | 
  * | soft       | battery | ui8_adc_battery_current_filtered | x 32 > ui16_idc_slow_warn_15b (max 150 st., 24 A)    | > 100 ms    |   ISR1  | systick 1 kHz| 126 |  4   | 
@@ -25,6 +26,7 @@
  *
  * Notes
  *  1. Duty ramp down, at least 1 duty unit per ms. Filter of 32 PWM periods (about 1.7 ms). Limits the motor current.
+ *     The limit ui32_imag2_regul_max is CURRENT_REG2 (40 A), lowered progressively by the thermal model when the motor is loaded for a long time (note 9).
  *  2. Duty ramp down; ramp up only when the current is below the target. The target never exceeds min(battery max of the display,
  *     power of the mode / Vbat, hardware max CPROT_HW_BATT_CURRENT_MAX_FULL_X10/10= 21 A). Only the regulation depends on the mode.
  *  3. Filter of 256 PWM periods (about 13 ms). Action of the soft protections: duty reduced by about 1/64 per ms while the cause
@@ -34,6 +36,16 @@
  *  6. Counter: +1 above the threshold, -1 below. Not active during PROTECTION_START_DELAY_MS (200 ms) after reset.
  *  7. First sample above the threshold. Not active during PROTECTION_START_DELAY_MS (200 ms) after reset.
  *  8. Hardware comparison, last resort (the threshold must be set in adc.c).
+ *  9. Thermal model of the motor (it has no temperature sensor): update_motor_thermal_model() in ebike_app.c, every 25 ms.
+ *     Heating is proportional to |I|^2 of the phase (Id of the field weakening included): ui32_Imag2_filt is integrated by a very slow IIR
+ *     (tau = 2^CPROT_THERMAL_SHIFT x 25 ms = about 410 s). The state rises when the motor is loaded and falls by itself when it is not.
+ *     Below 64 % (CPROT_THERMAL_START_PERCENT, = (80 % of the current)^2) of the state that CPROT_THERMAL_I_CONT_COUNTS (20 A, about 750 W at duty 0.9)
+ *     would give: no action. Between 64 % and 100 %: ui32_imag2_regul_max goes down linearly (in amplitude) from CURRENT_REG2 (40 A) to
+ *     CPROT_THERMAL_I_CONT_COUNTS^2; it never goes below it, so a load of 20 A or less is never limited. The battery current follows
+ *     (Ibat = about 0.87 x duty x Iphase), its own limits are not changed. It is slow (minutes), so it acts as a limiter, not as a protection with a message:
+ *     nothing is sent to the display. The state is lost at power off (the motor is assumed cold at power on).
+ *     Estimated values, to be tuned on the bike: ui16_thermal_i_cont_counts (ucProbe, A x 25; for instance the value of ui8_motor_current_filtered_x5 / 5
+ *     measured in a steady climb at about 750 W) and ui8_thermal_derate_percent (read only: the limit in % of the CURRENT_REG2 amplitude).
  *
  * Fatal = PWM stopped until the power is switched off. Soft = recovers by itself.
  * Display: ERROR_BATTERY_OVERCURRENT (tx byte 19) for soft and fatal + the code in tx byte 18 (latched until power off,
@@ -42,8 +54,7 @@
  *
  *
  * Values below are given for CPROT_TEST_SCALE_PERCENT = 60 (update them if it changes).
- * 21-> ; 24->14.6  ; 29.3->17.4  ; 40->24 ; 52->31.2 ; 64->38.4   ; 65->39   ; 74->44.4
- 
+ * 20->12 ; 21-> ; 24->14.6  ; 29.3->17.4  ; 40->24 ; 52->31.2 ; 64->38.4   ; 65->39   ; 74->44.4 
 
  *+++++++++++++++++++++++++++++++++++     monitoring on display of controller data +++++++++++++++++++++++++++
  *
@@ -104,7 +115,7 @@
 *        Percentages are rounded to the nearest and saturated at 255. Min/max are reset when the lights are switched (long press on +) and during the first PROTECTION_START_DELAY_MS.
 *   Note 1: Meaning of the bit flags (bits 3, 4 are latched in systick_security_checks; the others are derived when the frame is built)
 * Bit  Test                                                                                          Meaning
-* 1    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 2;                                         regulation phase
+* 1    if (mon_imag2_reg_max > ui32_imag2_regul_max) f |= 2;                                         regulation phase (regul_max can be lowered by the thermal model, note 9)
 * 2    if ((uint32_t) mon_idc_filt_max * 160u > 100u * CPROT_HW_BATT_CURRENT_MAX_FULL_X10) f |= 4;   filtered battery current above the nominal 21 A (never set while CPROT_TEST_SCALE_PERCENT < 100)
 * 3    (fault_current_rms) mon_flags |= 8;                                                           soft phase
 * 4    (fault_Idc_slow) mon_flags |= 16;                                                              soft battery
@@ -205,6 +216,8 @@
 #define CPROT_HW_PHASE_NOMINAL_FULL_X10     400    // 40.0 A peak : phase current limit of the original firmware (regulation level)
 #define CPROT_HW_BATT_CURRENT_MAX_X10     (CPROT_HW_BATT_CURRENT_MAX_FULL_X10 * CPROT_TEST_SCALE_PERCENT / 100)   // every value coming from the display is limited to this one
 #define CPROT_HW_PHASE_NOMINAL_X10        (CPROT_HW_PHASE_NOMINAL_FULL_X10 * CPROT_TEST_SCALE_PERCENT / 100)
+#define CPROT_HW_THERMAL_CONT_FULL_X10      200    // 20.0 A peak amplitude of the phase current: estimated continuous current of the motor (about 750 W at duty 0.9). To be tuned on the bike (note 9)
+#define CPROT_HW_THERMAL_CONT_X10         (CPROT_HW_THERMAL_CONT_FULL_X10 * CPROT_TEST_SCALE_PERCENT / 100)
 #define CPROT_HW_POWER_MAX_DIV25          48       // 1200 W : max power that the display can ask (was MAX_SAFE_POWER_DIV25 in ebike_app.c)
 
 #define CPROT_PHASE_SOFT_PERCENT          130      // soft : filtered |I| above 130 % of the nominal during CPROT_SOFT_PERSIST_MS (100 ms)
@@ -228,6 +241,8 @@
 #endif
 // Ajout pour le calcul en % par rapport au nominal réel (40 A = 1000 counts)
 #define CPROT_PHASE_NOMINAL_FULL_COUNTS   ((CPROT_HW_PHASE_NOMINAL_FULL_X10 * 100UL) / CPROT_PHASE_A_PER_COUNT_X1000)
+// continuous phase current of the thermal model (initial value of ui16_thermal_i_cont_counts, ebike_app.c)
+#define CPROT_THERMAL_I_CONT_COUNTS       ((CPROT_HW_THERMAL_CONT_X10 * 100UL) / CPROT_PHASE_A_PER_COUNT_X1000)   // 20 A -> 500
 
 // names already used by the code (current_protection.h replaces the definitions of main.h and systick.h)
 #define CURRENT_PEAK_TRIP_COUNTS          (CPROT_PHASE_PEAK_COUNTS)
@@ -297,6 +312,10 @@ static inline uint16_t cprot_batt_reg_steps(uint16_t cfg_steps, uint8_t power_di
 #define RAMP_UP_DELAY_TICKS               2000     // ms : no duty ramp up after a soft protection; the display flag stays on during this time
 #define PROTECTION_START_DELAY_MS         (200)    // ms : no peak protection during this delay after reset (ADC conversions and bias are not available yet)
 #define PHASE_RMS_ALPHA                   8        // IIR of |I|^2: alpha = 1/256 (256 PWM periods = about 13 ms)
+// thermal model of the motor (note 9), update_motor_thermal_model() in ebike_app.c, called every 25 ms
+#define CPROT_THERMAL_SHIFT               14       // IIR: tau = 2^14 x 25 ms = about 410 s
+#define CPROT_THERMAL_INPUT_SHIFT         5        // the IIR works on |I|^2 >> 5 (keeps the state in 32 bits)
+#define CPROT_THERMAL_START_PERCENT       64       // derating starts at this % of the state of the continuous current (64 % = (80 % of the current)^2)
 //#define DISABLE_PHASE_CURRENT_PEAK_PROTECTION
 //#define DISABLE_IDC_FAST_PROTECTION
 
@@ -335,7 +354,10 @@ extern volatile uint32_t ui32_error_current_raw;
 extern volatile bool fault_comparator;                  // set by the VADC comparator interrupt (motor.c), never cleared (fatal)
 uint8_t systick_current_limit_active(void);             // 1 while a soft protection limits the duty (systick.c)
 extern volatile uint16_t ui16_idc_slow_warn_15b;        // soft threshold of the battery current (15 bits), computed in ebike_app.c from the battery limit of the display (systick.c)
-
+extern volatile uint32_t ui32_imag2_regul_max;          // limit of |I|^2 of the phase current for the regulation (defined in systick.c, lowered by the thermal model in ebike_app.c)
+extern volatile uint16_t ui16_thermal_i_cont_counts;    // continuous phase current of the thermal model (12 bits counts), tunable with ucProbe (ebike_app.c)
+extern uint8_t ui8_thermal_derate_percent;              // phase current limit given by the thermal model, in % of the normal one (ebike_app.c)
+ 
 // Code of the different fields that could be monitored and sent to the display
 typedef enum __attribute__((packed)) {
     MON_LEAD_BASE = 5,      // 5
