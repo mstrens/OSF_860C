@@ -235,7 +235,7 @@ extern uint8_t ui8_assist_without_pedal_rotation_threshold; // = ASSISTANCE_WITH
 extern uint8_t ui8_motor_deceleration; // = MOTOR_DECELERATION; 
 
 extern uint8_t ui8_pedal_torque_per_10_bit_ADC_step_calc_x100 ;//= PEDAL_TORQUE_PER_10_BIT_ADC_STEP_CALC_X100;  //
-extern uint16_t ui16_adc_pedal_torque_offset;// = PEDAL_TORQUE_ADC_OFFSET;      // 150
+extern uint16_t ui16_adc_pedal_torque_offset ;// = PEDAL_TORQUE_ADC_OFFSET;      // 150
 extern uint16_t ui16_adc_pedal_torque_offset_init;// = PEDAL_TORQUE_ADC_OFFSET; // 150
 //extern uint16_t ui16_adc_pedal_torque_offset_cal;// = PEDAL_TORQUE_ADC_OFFSET;  // 150
 extern uint16_t ui16_adc_pedal_torque_offset_min;// = PEDAL_TORQUE_ADC_OFFSET - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; //150-30

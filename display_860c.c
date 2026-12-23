@@ -401,9 +401,9 @@
              }
  
              // pedal torque adc offset min, max, for check calibration
-             ui16_adc_pedal_torque_offset_set = (((uint16_t)ui8_rx_buffer[77]) << 8) + ((uint16_t)ui8_rx_buffer[76]);
-             ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
-             ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; 
+             ui16_adc_pedal_torque_offset = (((uint16_t)ui8_rx_buffer[77]) << 8) + ((uint16_t)ui8_rx_buffer[76]);
+             ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+             ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; 
  
              // pedal torque range (Right ADC8 - Right ADC1, weight=max); used to calculate ADC max (adding the offset)
              ui16_adc_pedal_torque_range = (((uint16_t)ui8_rx_buffer[79]) << 8) + ((uint16_t)ui8_rx_buffer[78]);

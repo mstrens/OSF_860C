@@ -77,7 +77,7 @@ extern uint8_t  ui8_duty_cycle_ramp_down_inverse_step_default;
  extern uint8_t  ui8_pedal_torque_per_10_bit_ADC_step_x100;
  extern uint8_t  ui8_adc_pedal_torque_offset_adj;
  extern uint8_t  ui8_pedal_torque_knee_adc_percent;
- extern uint16_t ui16_adc_pedal_torque_offset_set;
+ extern uint16_t ui16_adc_pedal_torque_offset;
  extern uint16_t ui16_adc_pedal_torque_offset_min;
  extern uint16_t ui16_adc_pedal_torque_offset_max;
  extern uint16_t ui16_adc_pedal_torque_range;

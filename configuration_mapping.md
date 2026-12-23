@@ -32,7 +32,7 @@ This document details all parameters exchanged between the displays (**860C** vi
 | **CONFIG** | `55` (u8) | `ui8_smooth_start_counter_set` | **Yes** | `map_ui8(m_config.smooth_start_set_percent, ...)` | `35` (%) | |
 | **CONFIG** | `56` (u8) | *(860C EEPROM version)* | **Yes** | `VERSION_OF_M_CONFIGURATION_VARIABLES` | `0xAAEE` | |
 | **CONFIG** | `57` (u8) | `ui8_battery_overcurrent_delay` | **Yes** | `m_config.overcurrent_delay` | `2` (×25ms) | |
-| **CONFIG** | `76..77` (u16) | `ui16_adc_pedal_torque_offset_set` | **Yes** | `m_config.pedal_torque_adc_offset` | `160` | [9] |
+| **CONFIG** | `76..77` (u16) | `ui16_adc_pedal_torque_offset` | **Yes** | `m_config.pedal_torque_adc_offset` | `160` | [9] |
 | **CONFIG** | `78..79` (u16) | `ui16_adc_pedal_torque_range` | **Yes** | `m_config.pedal_torque_adc_max - m_config.pedal_torque_adc_offset` | `290` (`450-160`) | [9] |
 | **CONFIG** | `80` (bit 1) | `ui8_field_weakening_feature_enabled` | **Yes** | `m_config.field_weakening_enabled` | `0` | |
 | **CONFIG** | `80` (bit 2) | `ui8_coaster_brake_enabled` | **Yes** | `m_config.coaster_brake_enabled` | `0` | |

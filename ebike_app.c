@@ -112,7 +112,6 @@ uint8_t ui8_pedal_cadence_RPM_previous = 0;
 // Torque sensor
 uint16_t ui16_adc_pedal_torque_offset = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
 uint16_t ui16_adc_pedal_torque_offset_init = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
-uint16_t ui16_adc_pedal_torque_offset_set = ADC_TORQUE_SENSOR_OFFSET_DEFAULT;
 uint16_t ui16_adc_pedal_torque_offset_min = ADC_TORQUE_SENSOR_OFFSET_DEFAULT - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; // 170-40
 uint16_t ui16_adc_pedal_torque_offset_max = ADC_TORQUE_SENSOR_OFFSET_DEFAULT + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD; // 170+40
 static uint8_t ui8_adc_pedal_torque_offset_error = 0;
@@ -191,7 +190,6 @@ uint8_t ui8_speed_limit_high_exceeded = 0;
 uint8_t ui8_wheel_speed_simulate = 0; // allows simulating a fixed speed without a speed sensor
 
 // Throttle control
-static uint8_t ui8_adc_throttle_assist = 0;
 uint8_t ui8_throttle_adc_in = 0;
 uint8_t ui8_throttle_virtual = 0;
 uint8_t ui8_throttle_legal = 0;
@@ -756,9 +754,9 @@ static void apply_torque_assist(void)
         }
     }
 
-    if (ui8_assist_with_error_enabled) {
-        ui8_pedal_cadence_RPM = 1;
-    }
+//    if (ui8_assist_with_error_enabled) { // remove because cadence is required in torque assist and this could let motor start without pedaling even if assistance without pedaling is not allowed
+//        ui8_pedal_cadence_RPM = 1;
+//    }
 
     // Calculate torque assistance using precalculated LUT (0..255 represents 0..100% of max current)
     if (((ui16_adc_pedal_torque_delta) && (ui8_pedal_cadence_RPM > 0U))
@@ -1009,6 +1007,7 @@ static void apply_throttle(void)
     // Read 12-bit throttle ADC from VADC group 1 and shift to 10-bit (moved from motor.c IRQ1 to save ISR time)
     ui16_adc_throttle = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW, VADC_POT_RESULT_REG) & 0x0FFF) >> 2;
     if (ui8_throttle_feature_enabled) {
+        uint8_t ui8_adc_throttle_assist = 0;
         // Map 8-bit throttle value from [min..max] to [0..255]
         ui8_throttle_adc_in = map_ui8((uint8_t)(ui16_adc_throttle >> 2),
             ui8_throttle_min,
@@ -1021,9 +1020,6 @@ static void apply_throttle(void)
         }
         else if ((ui8_optional_ADC_function == THROTTLE_CONTROL) && (ui8_throttle_adc_in)) {
             ui8_adc_throttle_assist = ui8_throttle_adc_in;
-        }
-        else {
-            ui8_adc_throttle_assist = 0;
         }
 
         // Legal throttle mode: require pedaling cadence > 0
@@ -1063,7 +1059,6 @@ static void apply_throttle(void)
                 ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;
             }
         }
-        ui8_adc_throttle_assist = 0;
     }
 }
 
@@ -1223,7 +1218,7 @@ void new_torque_sample(uint16_t ui16_adc_sample)
 
 //for SPIDER LOGIC 
 // ui16_adc_pedal_torque_offset_init = filtered raw ADC after 3 sec = offset when no weight on pedal
-// ui16_adc_pedal_torque_offset_set = offset received from display
+// ui16_adc_pedal_torque_offset = offset received from display or m_config
 // ui16_adc_torque_filtered = raw value (with filter) calculated in motor because calculated in irq
 // ui16_adc_torque = local copy of ui16_adc_torque_filtered (because value can change in irq)
 // ui16_TorqueDeltaADC_norm =  converted ui16_adc_torque_filtered with linearization and normalisation (0...160 for 0...80kg) (filled in buffer)
@@ -1246,7 +1241,6 @@ static void get_pedal_torque(void) {
 	} else { // after 3 sec
 		ui16_adc_pedal_torque = ui16_adc_torque_filtered; // ui16_adc_torque_filtered is the value calculated in irq
 	}
-	ui16_adc_pedal_torque_offset = ui16_adc_pedal_torque_offset_set ; // this value is received from the config (in 860C)
 	ui16_adc_pedal_torque_delta = 0; // this is the final value to retun 
 	uint16_t ui16_TorqueDeltaADC_norm = 0;
 	uint16_t ui16_adc_torque = ui16_adc_torque_filtered; // save the value being calculated in motor.c because it can change in irq
@@ -1434,7 +1428,6 @@ void pedal_torque_update_linearisation_parameters(void)
     uint32_t ui32_k2_q16;
 
     ui8_pedal_torque_parameters_error = 0;
-    ui16_adc_pedal_torque_offset = ui16_adc_pedal_torque_offset_set;
     ui32_adc_max = (uint32_t)ui16_adc_pedal_torque_offset + (uint32_t)ui16_adc_pedal_torque_range;
 
     // Basic parameter range checks
@@ -1501,7 +1494,7 @@ uint8_t pedal_torque_linearise_adc(uint16_t ui16_adc_torque_filtered)
 
     // First segment
     if (ui16_adc_torque_filtered <= ui16_adc_pedal_torque_adc_knee) {
-        ui32_delta = (uint32_t)ui16_adc_torque_filtered - (uint32_t)ui16_adc_pedal_torque_offset;
+        ui32_delta = (uint32_t)ui16_adc_torque_filtered - (uint32_t)ui16_adc_pedal_torque_offset ;
         ui32_result = ((uint32_t)ui32_delta * ui32_pedal_torque_k1_q16 + 32768U) >> 16;
         if (ui32_result >= 160U) return 160;
         return (uint8_t)ui32_result;
@@ -1663,28 +1656,21 @@ static void check_system(void)
         ui8_voltage_cut_off_flag = 0;
     }
 
+
     // E02 ERROR_TORQUE_SENSOR
-    static uint8_t ui8_riding_torque_mode = 0;
-	
-	// set riding torque mode
-    if (((ui8_riding_mode == POWER_ASSIST_MODE)
-      || (ui8_riding_mode == TORQUE_ASSIST_MODE)
-      || (ui8_riding_mode == HYBRID_ASSIST_MODE)
-      || (ui8_riding_mode == eMTB_ASSIST_MODE))
-      && (ui8_adc_throttle_assist == 0U)) {
-        ui8_riding_torque_mode = 1;
-    } else {
-        ui8_riding_torque_mode = 0;
-    }
-    // check torque sensor
-    if (ui8_riding_torque_mode) {
-        if ((ui16_adc_pedal_torque_offset > 300)
-          || (ui16_adc_pedal_torque_offset < 10)
-          || (ui16_adc_pedal_torque > 700)
-          || (ui8_adc_pedal_torque_offset_error)) {
+    uint8_t ui8_is_torque_mode = ((ui8_riding_mode == POWER_ASSIST_MODE)
+                               || (ui8_riding_mode == TORQUE_ASSIST_MODE)
+                               || (ui8_riding_mode == HYBRID_ASSIST_MODE)
+                               || (ui8_riding_mode == eMTB_ASSIST_MODE));
+
+    if (ui8_is_torque_mode) {
+        if ((ui8_pedal_torque_parameters_error != 0U)   // error detected at each cycle during linearisation
+          || (ui16_adc_pedal_torque > 700U)
+          || (ui8_adc_pedal_torque_offset_error != 0U)) { // error detected at power on
             ui8_m_system_state |= ERROR_TORQUE_SENSOR;
         }
     }
+    
 
     // E03 ERROR_CADENCE_SENSOR (auto-clears when condition goes away)
 #define CHECK_CADENCE_SENSOR_COUNTER_THRESHOLD          250 // 250 * 100ms = 25 seconds
@@ -1692,9 +1678,9 @@ static void check_system(void)
     static uint8_t ui8_check_cadence_sensor_counter;
 
     if ((ui16_adc_pedal_torque_delta_no_boost > ADC_TORQUE_SENSOR_DELTA_THRESHOLD)
-      && (!ui8_startup_assist_flag) && (ui8_riding_torque_mode)
+      && (!ui8_startup_assist_flag) 
       && ((ui8_pedal_cadence_RPM > 130) || (ui8_pedal_cadence_RPM == 0U))) {
-        ui8_check_cadence_sensor_counter++;
+        if (ui8_check_cadence_sensor_counter <= CHECK_CADENCE_SENSOR_COUNTER_THRESHOLD) ui8_check_cadence_sensor_counter++;
     } else {
         ui8_check_cadence_sensor_counter = 0;
         ui8_m_system_state &= ~ERROR_CADENCE_SENSOR;

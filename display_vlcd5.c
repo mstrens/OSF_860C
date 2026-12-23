@@ -190,9 +190,9 @@
      // Two-segment torque sensor linearisation parameters for unified motor core
      ui8_adc_pedal_torque_offset_adj = m_config.pedal_torque_adc_offset_adj; // deadzone threshold (0..160 scale)
      ui8_pedal_torque_knee_adc_percent = m_config.pedal_torque_adc_range_adj; // knee point percentage (1..34%)
-     ui16_adc_pedal_torque_offset_set = m_config.pedal_torque_adc_offset;
-     ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
-     ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+     ui16_adc_pedal_torque_offset = m_config.pedal_torque_adc_offset;
+     ui16_adc_pedal_torque_offset_min = ui16_adc_pedal_torque_offset - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+     ui16_adc_pedal_torque_offset_max = ui16_adc_pedal_torque_offset + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
      ui16_adc_pedal_torque_range = m_config.pedal_torque_adc_max - m_config.pedal_torque_adc_offset;
      if (ui16_adc_pedal_torque_range > 0U) {
          ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range;
