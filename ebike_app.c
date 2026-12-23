@@ -469,7 +469,14 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
             case TORQUE_ASSIST_MODE:
             case eMTB_ASSIST_MODE:
             case HYBRID_ASSIST_MODE:
-                apply_torque_assist(); // all torque/power/eMTB/hybrid modes share the unified LUT assist function
+                // With E02 the torque signal is not reliable: only the throttle may then drive the motor
+                // (it only happens when ui8_assist_with_error_enabled is set, otherwise all assistance is blocked)
+                if (ui8_m_system_state & ERROR_TORQUE_SENSOR) {
+                    ui8_startup_assist_adc_battery_current_target = 0;
+                    ui8_duty_cycle_target = 0;
+                } else {
+                    apply_torque_assist(); // all torque/power/eMTB/hybrid modes share the unified LUT assist function
+                }
                 break;
             case CADENCE_ASSIST_MODE:
                 apply_cadence_assist();
@@ -1656,21 +1663,13 @@ static void check_system(void)
         ui8_voltage_cut_off_flag = 0;
     }
 
-
-    // E02 ERROR_TORQUE_SENSOR
-    uint8_t ui8_is_torque_mode = ((ui8_riding_mode == POWER_ASSIST_MODE)
-                               || (ui8_riding_mode == TORQUE_ASSIST_MODE)
-                               || (ui8_riding_mode == HYBRID_ASSIST_MODE)
-                               || (ui8_riding_mode == eMTB_ASSIST_MODE));
-
-    if (ui8_is_torque_mode) {
-        if ((ui8_pedal_torque_parameters_error != 0U)   // error detected at each cycle during linearisation
-          || (ui16_adc_pedal_torque > 700U)
-          || (ui8_adc_pedal_torque_offset_error != 0U)) { // error detected at power on
-            ui8_m_system_state |= ERROR_TORQUE_SENSOR;
-        }
-    }
-    
+    // E02 ERROR_TORQUE_SENSOR (checked in all riding modes, once the configuration is loaded)
+    if ((ui8_m_motor_init_status == MOTOR_INIT_STATUS_INIT_OK)
+      && ((ui8_pedal_torque_parameters_error != 0U)   // error detected when parameters are loaded
+        || (ui16_adc_pedal_torque > 700U)
+        || (ui8_adc_pedal_torque_offset_error != 0U))) { // error detected at power on
+        ui8_m_system_state |= ERROR_TORQUE_SENSOR;
+    } 
 
     // E03 ERROR_CADENCE_SENSOR (auto-clears when condition goes away)
 #define CHECK_CADENCE_SENSOR_COUNTER_THRESHOLD          250 // 250 * 100ms = 25 seconds
