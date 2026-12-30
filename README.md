@@ -1,3 +1,13 @@
+# Note: This repository is out of date. It is not maintained anymore and is replaced by a repository named "0SF_TSDZ8_all_displays" at https://github.com/mstrens/OSF_TSDZ8_all_displays.
+
+
+# If you migrate from this to the new one, read the Readme section because there are quite many changes
+
+
+
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
 
 This repository is a fork of this "mbrusa" project https://github.com/emmebrusa/TSDZ2-Smart-EBike-860C that was developed for TSDZ2 Tongsheng motor when used with a 860C or SW102 display.
 
